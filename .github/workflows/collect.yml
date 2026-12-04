@@ -36,6 +36,10 @@ jobs:
           if git ls-remote --exit-code --heads origin state >/dev/null; then
             git fetch --depth=1 origin state
             git show FETCH_HEAD:state.json > data/state.json
+            # jobs.json must be restored too, or first_seen_at resets every run.
+            if git cat-file -e FETCH_HEAD:jobs.json 2>/dev/null; then
+              git show FETCH_HEAD:jobs.json > data/jobs.json
+            fi
           else
             echo "No state branch yet; starting with empty state."
           fi
@@ -67,9 +71,9 @@ jobs:
             git -C "$worktree" checkout --orphan state
             git -C "$worktree" rm -rf --quiet .
           fi
-          cp data/state.json "$worktree/state.json"
+          cp data/state.json data/jobs.json "$worktree/"
           cd "$worktree"
-          git add state.json
+          git add state.json jobs.json
           if git diff --cached --quiet; then
             echo "State unchanged."
             exit 0

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .collation import czech_sort_key
@@ -21,6 +22,7 @@ from .sources import (
 )
 from .sources.base import JobSource
 from .state import load_state, save_state
+from .store import load_jobs, merge_jobs, save_jobs
 
 
 logger = logging.getLogger(__name__)
@@ -84,6 +86,10 @@ def collect_jobs(config_path: Path) -> CollectSummary:
 
     write_html(html_path, jobs, config, state.last_run_at)
     save_state(state_path, state, jobs)
+
+    jobs_path = data_dir / "jobs.json"
+    now = datetime.now(timezone.utc)
+    save_jobs(jobs_path, merge_jobs(load_jobs(jobs_path), jobs, now), now)
 
     return CollectSummary(
         total=len(jobs),
