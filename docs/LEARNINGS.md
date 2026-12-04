@@ -41,3 +41,50 @@ A cheap model by default (Haiku-class at about $0.002 per question), with a stro
 
 **5. How would this architecture change for a real Azure deployment?**
 The `LLMClient` adapter points to Azure OpenAI or Foundry. Secrets move from env vars to Key Vault, accessed with managed identity, and CI uses OIDC federation instead of stored keys. pgvector moves to Azure Database for PostgreSQL (or Azure AI Search for hybrid search). The JSON logs map to Application Insights through OpenTelemetry. The collector runs as a scheduled Container Apps job. The code shape stays the same because those concerns sit behind small interfaces.
+
+---
+
+## Phase 1: Tool calling with a hand-written agent loop
+
+### What was built
+- `findwork` now also exports `data/jobs.json` with `first_seen_at` / `last_seen_at` per job (persisted on the CI `state` branch next to `state.json`).
+- `scout/`, the assistant package:
+  - `llm/base.py`: provider-neutral message types and an `LLMClient` protocol; `llm/anthropic_client.py`: the only file that knows the Anthropic wire format.
+  - `tools/`: four tools (`search_jobs`, `get_job_detail`, `list_new_jobs`, `match_with_cv`). Each has one pydantic model that is both the JSON Schema sent to the model and the validator for its arguments.
+  - `agent.py`: the loop. At most `max_iterations` LLM calls, arguments validated before any tool runs, every tool failure returned to the model as an error result.
+  - `ask.py`: the CLI, `python -m scout.ask "..."`, which prints the token count and cost of every question.
+- 29 new tests, all offline: a scripted `FakeLLMClient` replays model turns, so the loop is tested without API calls.
+
+### Key concepts
+- **The model never runs anything.** It returns a `tool_use` block: a tool name plus JSON arguments. My code decides whether and how to run it, then sends the result back. That boundary is where validation, permissions and cost control live.
+- **The model is stateless.** Every call re-sends the whole conversation, so each tool result is paid for again on every later iteration. Small tool outputs and a hard iteration cap keep the cost bounded.
+- **Message rhythm.** `user question → assistant (tool_use…) → user (tool_result…) → assistant …`. Tool results go in a *user* message because the API has only two roles, and everything from outside the model is "user". Each result references its `tool_use_id`, and all results for one turn go back in one message.
+- **Replay assistant turns unchanged.** The assistant turn includes signed thinking blocks. Sending them back as received keeps the model's reasoning across tool calls and keeps the prompt prefix byte-identical, so it can be cached.
+- **`stop_reason` drives the loop.** `tool_use` means continue. `end_turn` means done. `max_tokens` means stop without running tools, because their JSON may be cut off. `refusal` gets reported.
+- **Errors are information.** "limit: must be ≤ 25" as a tool result lets the model fix its own call. Raising an exception would kill the whole answer.
+
+### Trade-offs made
+| Decision | Chosen | Rejected and why |
+|---|---|---|
+| Argument validation | pydantic in my code, `strict` tool mode off | `strict: true` makes the API enforce the schema, but then the error path never runs and can't be demonstrated. Worth enabling later as a measured experiment |
+| Tool output format | Compact JSON with explicit notes ("Showing 10 of 42", "No jobs matched") | Raw dumps cost tokens on every later iteration; silent truncation makes the model think it saw everything |
+| CV matching | The tool returns job + CV and the model judges against a rubric in the prompt | Scoring in code (keyword overlap) is cheap but misses synonyms; embedding similarity comes in Phase 2 |
+| Provider abstraction | One protocol method plus neutral dataclasses, `raw` kept for replay | A full multi-provider framework: speculative, and an adapter is about 100 lines when it's actually needed |
+| Unexpected tool exceptions | Logged, generic message to the model | Passing the traceback to the model leaks internals and wastes tokens |
+
+### Interview questions
+
+**1. Walk me through your agent loop.**
+Start with the user's question as the only message. Call the model with the system prompt, the conversation and the tool schemas. Add its turn to the conversation. If `stop_reason` is `tool_use`, run each requested call (look up the tool, validate the arguments with pydantic, execute, serialize) and send all results back in one user message, matched by `tool_use_id`, then loop. If it's `end_turn`, return the text. The loop is a `for` over a fixed budget, so it can't make more than N model calls however the model behaves. Usage is summed on every call for cost reporting.
+
+**2. What happens when the model calls a tool with bad arguments?**
+Validation runs before the tool, so the function never sees bad input. The pydantic error is formatted compactly ("limit: Input should be less than or equal to 25") and returned as a tool result with `is_error: true`. The model reads it and usually retries correctly on the next iteration. If it keeps failing, the iteration cap stops it. The same applies to unknown tool names (the error lists the valid ones) and to expected failures such as an unknown job ID.
+
+**3. Why don't you run tool calls when `stop_reason` is `max_tokens`?**
+The response was cut off at the output limit, so the last tool call's JSON may be incomplete. Running it could mean executing a call with half its arguments. The safe response is to stop and report, or to retry with a higher limit. The general rule: never act on a truncated model output.
+
+**4. How do you test an LLM agent without calling the LLM?**
+The loop depends on a one-method `LLMClient` protocol, not on the SDK. In tests a `FakeLLMClient` returns scripted turns ("call add(2,3)", then "the answer is 5") and records every request it received. That lets me assert the exact message sequence, that usage is summed, that tools never run before validation, and that the cap holds. It's deterministic, free and runs in milliseconds in CI. Answer *quality* is a separate problem, handled by evals in Phase 3.
+
+**5. How does the cost of a question grow with the number of tool calls?**
+Roughly quadratically in input tokens. Each iteration re-sends the system prompt, the tool schemas and every earlier tool result, so a big result from step 1 is billed again at steps 2, 3 and 4. That's why tool outputs are compact, have a result limit, and say "Showing 10 of 42" instead of returning everything. Prompt caching cuts the cost of the repeated prefix, and the iteration cap bounds the worst case.

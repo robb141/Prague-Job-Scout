@@ -7,6 +7,51 @@ Collects open positions matching configured role keywords across all Prague dist
 The app remembers previously seen job IDs in `data/state.json`, so the next run can mark fresh postings as `NEW`.
 In GitHub Actions the file is persisted on the `state` branch (restored before each run, committed back after a successful deploy), so it survives any gap between runs.
 
+It also exports every job with `first_seen_at` / `last_seen_at` to `data/jobs.json`, which the AI assistant below works on.
+
+## Scout: AI assistant over the collected jobs
+
+Ask questions about the collected jobs in plain language:
+
+```bash
+.venv/bin/python -m scout.ask "Which jobs ask for CI/CD and offer hybrid work?"
+.venv/bin/python -m scout.ask "Show me DevOps jobs that are new in the last 7 days"
+.venv/bin/python -m scout.ask "How well does the newest DevOps job match my CV, and what am I missing?"
+```
+
+What it demonstrates:
+
+- **Tool calling with a hand-written agent loop** ([scout/agent.py](scout/agent.py)), no framework: an iteration cap, pydantic validation of every tool argument, and tool errors returned to the model so it can recover.
+- **A swappable LLM provider** behind a one-method protocol ([scout/llm/base.py](scout/llm/base.py)). Claude via the Anthropic SDK today.
+- **Cost visibility:** every answer reports its LLM calls, tokens and USD cost. Haiku is the default (about $0.002 per question).
+- **Offline tests:** a scripted fake LLM tests the loop with no API key and no spend.
+
+```
+ question ──▶ scout/agent.py ──── messages + tool schemas ───▶ LLMClient ──▶ Claude API
+                 │    ▲                                           (anthropic_client.py)
+      tool_use   ▼    │ tool_result (or is_error)
+              ToolRegistry: validate args (pydantic), run, serialize
+                 │
+   search_jobs · get_job_detail · list_new_jobs · match_with_cv
+                 │                                     │
+          data/jobs.json  ◀── findwork collect        data/cv.md (gitignored)
+```
+
+Roadmap: RAG over full job descriptions with citations (Phase 2), evals in CI (Phase 3), Docker, observability and cost tracing (Phase 4). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
+
+### Run the assistant
+
+```bash
+.venv/bin/pip install -e ".[ai,test]"
+.venv/bin/python -m findwork collect        # creates data/jobs.json
+ant auth login                              # or: export ANTHROPIC_API_KEY=...
+.venv/bin/python -m scout.ask -v "..."      # -v prints each tool call
+```
+
+Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`. For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
+
+Eval results: none yet. Evals arrive in Phase 3.
+
 ## Setup
 
 ```bash
