@@ -15,9 +15,14 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# The AI assistant (scout/). Kept optional so the collector stays lightweight.
+ai = [
+    "anthropic>=2.17,<3",
+    "pydantic>=2.7,<3",
+]
 
 [tool.setuptools.packages.find]
-include = ["findwork*"]
+include = ["findwork*", "scout*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -4,3 +4,8 @@ __pycache__/
 .DS_Store
 data/state.json
 output/
+data/jobs.json
+# Personal data: never commit the CV.
+data/cv.md
+.env
+*.egg-info/
