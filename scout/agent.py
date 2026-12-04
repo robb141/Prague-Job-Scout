@@ -1,19 +1,29 @@
-"""The agent loop: Phase 1 exercise. You implement the two functions below.
+"""The agent loop: call the model, run the tools it asks for, repeat until it answers.
 
-The tests in tests/test_scout_agent.py are the specification. Run them with:
+Deliberately hand-written (no framework) so every step is visible:
 
-    .venv/bin/python -m pytest tests/test_scout_agent.py -v
-
-Hints are in docs/PHASE1_EXERCISE.md. Read them one at a time, only when stuck.
+    messages = [user question]
+    loop (at most max_iterations LLM calls):
+        turn = llm.complete(system, messages, tools)
+        append turn
+        tool_use   -> run each call, append ONE ToolResultsMessage, continue
+        max_tokens -> stop (tool arguments may be cut off mid-JSON)
+        refusal    -> stop
+        otherwise  -> final answer
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Literal
 
-from scout.llm.base import LLMClient, Message, ToolCall, ToolResult, Usage
-from scout.tools.registry import ToolRegistry
+from pydantic import ValidationError
+
+from scout.llm.base import LLMClient, Message, ToolCall, ToolResult, ToolResultsMessage, Usage, UserMessage
+from scout.tools.registry import ToolError, ToolRegistry, serialize_result
+
+logger = logging.getLogger(__name__)
 
 AgentStatus = Literal["completed", "max_iterations", "max_tokens", "refusal"]
 
@@ -29,19 +39,32 @@ class AgentResult:
 
 
 def execute_tool_call(registry: ToolRegistry, call: ToolCall) -> ToolResult:
-    """Run one tool call requested by the model. Never raises.
+    """Run one tool call requested by the model. Never raises (except BaseException, e.g. Ctrl+C).
 
-    Contract:
-    - unknown tool name        -> is_error=True, say which tools exist
-    - arguments fail validation -> is_error=True, include the validation
-      message; the tool function must NOT run
-    - tool raises ToolError     -> is_error=True with that message
-    - tool raises anything else -> is_error=True, short "internal error" text
-      (don't let one broken tool crash the whole conversation)
-    - success                   -> is_error=False, content=serialize_result(value)
-    The result's call_id is always call.id.
+    Every failure becomes an is_error result the model can read and react to:
+    unknown tool, invalid arguments (the tool does not run), ToolError (message
+    written for the model), or an unexpected exception (a bug: logged, generic text).
     """
-    raise NotImplementedError("Phase 1 exercise: implement execute_tool_call")
+    tool = registry.get(call.name)
+    if tool is None:
+        return ToolResult(
+            call.id, f"Unknown tool {call.name!r}. Available tools: {', '.join(registry.names())}.", is_error=True
+        )
+
+    try:
+        args = tool.args_model.model_validate(call.arguments)
+    except ValidationError as exc:
+        return ToolResult(call.id, f"Invalid arguments for {call.name}: {_format_validation(exc)}", is_error=True)
+
+    try:
+        value = tool.fn(args)
+    except ToolError as exc:
+        return ToolResult(call.id, str(exc), is_error=True)
+    except Exception:
+        logger.exception("Tool %s failed", call.name)
+        return ToolResult(call.id, f"Internal error in tool {call.name}. Try another approach.", is_error=True)
+
+    return ToolResult(call.id, serialize_result(value))
 
 
 def run_agent(
@@ -52,21 +75,42 @@ def run_agent(
     system: str,
     max_iterations: int = 8,
 ) -> AgentResult:
-    """Answer `question`, letting the model call tools until it gives a final answer.
+    """Answer `question`, letting the model call tools until it gives a final answer."""
+    messages: list[Message] = [UserMessage(question)]
+    tool_calls: list[ToolCall] = []
+    usage = Usage()
+    specs = registry.specs()
 
-    Contract:
-    - start the conversation with UserMessage(question)
-    - every LLM call gets the system prompt, the full conversation so far and
-      registry.specs()
-    - stop_reason "tool_use": append the AssistantTurn, run every tool call,
-      append ONE ToolResultsMessage with all results (same order as the
-      calls), call the LLM again
-    - stop_reason "end_turn" -> status "completed", answer = turn.text
-    - stop_reason "max_tokens" -> status "max_tokens" (don't run tool calls
-      from a truncated turn: their arguments may be cut off)
-    - stop_reason "refusal" -> status "refusal"
-    - never call the LLM more than max_iterations times; if the budget runs
-      out, return status "max_iterations" with a non-empty explanation
-    - sum usage over every call; record every tool call; return the transcript
-    """
-    raise NotImplementedError("Phase 1 exercise: implement run_agent")
+    def result(answer: str, status: AgentStatus, iterations: int) -> AgentResult:
+        return AgentResult(answer, status, iterations, tool_calls, usage, messages)
+
+    for iteration in range(1, max_iterations + 1):
+        turn = llm.complete(system=system, messages=messages, tools=specs)
+        usage = usage + turn.usage
+        messages.append(turn)  # the object itself: it carries raw thinking blocks for replay
+
+        if turn.stop_reason == "tool_use" and turn.tool_calls:
+            tool_calls.extend(turn.tool_calls)
+            messages.append(ToolResultsMessage([execute_tool_call(registry, call) for call in turn.tool_calls]))
+            continue
+        if turn.stop_reason == "max_tokens":
+            return result(turn.text or "The answer was cut off (max_tokens reached).", "max_tokens", iteration)
+        if turn.stop_reason == "refusal":
+            return result(turn.text or "The model declined to answer this question.", "refusal", iteration)
+        # end_turn, and anything unexpected ("other"), ends with whatever text we have.
+        return result(turn.text, "completed", iteration)
+
+    return result(
+        f"Stopped after {max_iterations} model calls without a final answer. "
+        "Try a narrower question or raise SCOUT_MAX_ITERATIONS.",
+        "max_iterations",
+        max_iterations,
+    )
+
+
+def _format_validation(exc: ValidationError) -> str:
+    """Compact 'field: problem' list; pydantic's default text is long and includes docs URLs."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in error['loc']) or '(arguments)'}: {error['msg']}"
+        for error in exc.errors(include_url=False)
+    )
