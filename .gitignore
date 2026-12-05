@@ -5,6 +5,8 @@ __pycache__/
 data/state.json
 output/
 data/jobs.json
+# Fetched job pages (derived data, rebuilt by `python -m scout.index`).
+data/details/
 # Personal data: never commit the CV.
 data/cv.md
 .env

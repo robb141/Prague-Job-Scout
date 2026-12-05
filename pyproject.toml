@@ -19,6 +19,10 @@ test = ["pytest>=8"]
 ai = [
     "anthropic>=2.17,<3",
     "pydantic>=2.7,<3",
+    # Phase 2: embeddings + vector store
+    "openai>=2,<3",
+    "psycopg[binary]>=3.2,<4",
+    "pgvector>=0.4,<1",
 ]
 
 [tool.setuptools.packages.find]

@@ -10,10 +10,12 @@ from dataclasses import replace
 import anthropic
 
 from scout.agent import AgentResult, run_agent
+from scout.data.details import DetailCache
 from scout.data.repository import JobRepository
 from scout.llm.anthropic_client import AnthropicClient
 from scout.llm.pricing import cost_usd
 from scout.prompts import SYSTEM_PROMPT
+from scout.rag import open_retriever
 from scout.settings import Settings
 from scout.tools import build_registry
 
@@ -33,7 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = replace(settings, max_iterations=args.max_iterations)
 
     try:
-        repo = JobRepository.load(settings.jobs_path)
+        repo = JobRepository.load(settings.jobs_path, DetailCache(settings.details_path).texts())
     except FileNotFoundError:
         print(
             f"No job data at {settings.jobs_path}.\n"
@@ -43,12 +45,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
+    retriever, reason = open_retriever(settings, repo)
+    if retriever is None:
+        print(f"Note: semantic search is off ({reason}); using keyword search only.", file=sys.stderr)
+
     llm = AnthropicClient(settings.model, max_tokens=settings.max_tokens, effort=settings.effort)
     try:
         result = run_agent(
             args.question,
             llm=llm,
-            registry=build_registry(repo, settings.cv_path),
+            registry=build_registry(repo, settings.cv_path, retriever),
             system=SYSTEM_PROMPT,
             max_iterations=settings.max_iterations,
         )
@@ -63,15 +69,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 5
 
     print(result.answer)
-    _print_summary(result, settings.model, verbose=args.verbose)
+    embedding_cost = getattr(retriever.embedder, "cost_usd", lambda: None)() if retriever else None
+    _print_summary(result, settings.model, verbose=args.verbose, extra_cost=embedding_cost or 0.0)
     return 0 if result.status == "completed" else 1
 
 
-def _print_summary(result: AgentResult, model: str, verbose: bool) -> None:
+def _print_summary(result: AgentResult, model: str, verbose: bool, extra_cost: float = 0.0) -> None:
     if verbose:
         for call in result.tool_calls:
             print(f"  tool: {call.name}({call.arguments})", file=sys.stderr)
     cost = cost_usd(model, result.usage)
+    if cost is not None:
+        cost += extra_cost  # query embeddings: tiny, but counted
     cost_text = f"${cost:.4f}" if cost is not None else "unknown cost"
     print(
         f"\n[{result.status}] {result.iterations} LLM calls, {len(result.tool_calls)} tool calls, "

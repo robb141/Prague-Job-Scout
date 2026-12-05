@@ -2,7 +2,8 @@
 
 API keys are NOT read here: the provider SDK picks them up from its own
 environment variables (e.g. ANTHROPIC_API_KEY), so secrets never pass through
-our code or config files.
+our code or config files. The same goes for the database URL, which contains
+a password: it comes only from SCOUT_DATABASE_URL (see .env.example).
 """
 
 from __future__ import annotations
@@ -23,6 +24,13 @@ class Settings:
     max_tokens: int = 16000
     jobs_path: Path = ROOT / "data" / "jobs.json"
     cv_path: Path = ROOT / "data" / "cv.md"
+    details_path: Path = ROOT / "data" / "details"
+    database_url: str | None = None  # None -> semantic search disabled
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimensions: int = 1536
+    # Cosine similarity below this counts as "not relevant". A starting value for
+    # text-embedding-3-small; Phase 3 evals calibrate it on labelled queries.
+    min_score: float = 0.30
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
@@ -34,4 +42,9 @@ class Settings:
             max_tokens=int(env.get("SCOUT_MAX_TOKENS", defaults.max_tokens)),
             jobs_path=Path(env.get("SCOUT_JOBS_PATH", defaults.jobs_path)),
             cv_path=Path(env.get("SCOUT_CV_PATH", defaults.cv_path)),
+            details_path=Path(env.get("SCOUT_DETAILS_PATH", defaults.details_path)),
+            database_url=env.get("SCOUT_DATABASE_URL") or None,
+            embedding_model=env.get("SCOUT_EMBEDDING_MODEL", defaults.embedding_model),
+            embedding_dimensions=int(env.get("SCOUT_EMBEDDING_DIMENSIONS", defaults.embedding_dimensions)),
+            min_score=float(env.get("SCOUT_MIN_SCORE", defaults.min_score)),
         )
