@@ -18,6 +18,7 @@ from scout.data.repository import Job, JobRepository
 from .registry import Tool, ToolError
 
 SNIPPET_CHARS = 200
+DETAIL_CHARS = 6000  # full pages can be 20k chars; cap what one tool call returns
 
 
 class _Args(BaseModel):
@@ -66,6 +67,7 @@ class JobSummary(BaseModel):
     first_seen: str
     url: str
     snippet: str | None = None
+    also_at: list[str] | None = None
 
 
 class JobDetail(BaseModel):
@@ -80,7 +82,9 @@ class JobDetail(BaseModel):
     first_seen_at: str
     last_seen_at: str
     description: str
+    description_source: Literal["page", "snippet"]
     matched_query: str
+    also_at: list[str] | None = None
 
 
 class JobList(BaseModel):
@@ -100,6 +104,7 @@ def summarize(job: Job) -> JobSummary:
         first_seen=job.first_seen_at.date().isoformat(),
         url=job.url,
         snippet=snippet,
+        also_at=list(job.also_at) or None,
     )
 
 
@@ -115,9 +120,17 @@ def detail(job: Job) -> JobDetail:
         posted_date=job.posted_date,
         first_seen_at=job.first_seen_at.isoformat(),
         last_seen_at=job.last_seen_at.isoformat(),
-        description=job.description or "(no description collected; only the title is known)",
+        description=_capped(job.description) or "(no description collected; only the title is known)",
+        description_source=job.description_source,
         matched_query=job.matched_query,
+        also_at=list(job.also_at) or None,
     )
+
+
+def _capped(text: str) -> str:
+    if len(text) <= DETAIL_CHARS:
+        return text
+    return text[:DETAIL_CHARS] + f"\n[... truncated, {len(text) - DETAIL_CHARS} more characters]"
 
 
 def _job_list(jobs: list[Job], limit: int) -> JobList:
