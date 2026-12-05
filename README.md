@@ -52,6 +52,20 @@ Optional settings come from environment variables: `SCOUT_MODEL` (default `claud
 
 Eval results: none yet. Evals arrive in Phase 3.
 
+Example run (Haiku 5.5, 2026-12-05): *"Which jobs ask for CI/CD and offer hybrid work?"*
+
+```
+  tool: search_jobs({'keywords': ['CI/CD', 'CI CD'], 'limit': 25})
+  tool: search_jobs({'keywords': ['hybrid', 'hybridni', 'home office', 'z domova', 'remote'], 'limit': 25})
+  tool: get_job_detail({'job_id': 'startupjobs:109791'})
+  tool: get_job_detail({'job_id': 'linkedin:4496074325'})
+  tool: get_job_detail({'job_id': 'startupjobs:108567'})
+
+[completed] 4 LLM calls, 5 tool calls, 25559 in / 1266 out tokens, $0.0032
+```
+
+The answer cited each job by ID and URL. It said that no posting clearly matched both conditions, and did not invent one.
+
 ## Setup
 
 ```bash
