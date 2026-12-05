@@ -88,3 +88,52 @@ The loop depends on a one-method `LLMClient` protocol, not on the SDK. In tests 
 
 **5. How does the cost of a question grow with the number of tool calls?**
 Roughly quadratically in input tokens. Each iteration re-sends the system prompt, the tool schemas and every earlier tool result, so a big result from step 1 is billed again at steps 2, 3 and 4. That's why tool outputs are compact, have a result limit, and say "Showing 10 of 42" instead of returning everything. Prompt caching cuts the cost of the repeated prefix, and the iteration cap bounds the worst case.
+
+---
+
+## Phase 2: RAG over full job descriptions
+
+### What was built
+- **Scraper fixes first.** NoFluffJobs and JenPráce had silently returned 0 jobs for months. NoFluffJobs's search API changed behaviour, so the scraper now reads the postings the listing page embeds as JSON. JenPráce ignores `?search=`, so the scraper now browses the Prague IT category instead. Lesson: "0 jobs" should be an alert, not an INFO line.
+- **Enrichment** (`scout/rag/enrich.py`). Fetches each job's detail page once. It prefers schema.org `JobPosting` JSON-LD and falls back to the page text. It respects robots.txt; a 403 or 429 stops requests to that site; results and failures are cached in `data/details/`.
+- **Duplicate grouping.** The same posting on several boards becomes one job, with the other URLs in `also_at`.
+- **Chunking → embeddings → pgvector.** About 400-token, section-aware chunks with a context header. OpenAI `text-embedding-3-small`, pgvector with an HNSW cosine index in Docker. Incremental re-indexing by content hash.
+- **The `semantic_search` tool.** Returns the best chunk per job as quotable evidence, plus an explicit "nothing relevant" note below a similarity threshold. Prompt v3 tells the model when to use semantic search and when keyword search.
+- `python -m scout.index` runs fetch, chunk, embed and sync, and prints what it did and what it cost.
+
+**Measured coverage:** 57 of 390 jobs (15%) have a full description. StartupJobs gives full JSON-LD. jobs.cz (267 jobs) answers 403 to automated access, and LinkedIn's robots.txt disallows job pages; both were respected rather than worked around. The rest are indexed as title-plus-snippet chunks and labelled `description_source: "snippet"`, so the model knows the evidence is thin.
+
+### Key concepts
+- **Retrieval quality is capped by document quality.** Most of the work in this phase went into getting real text: fixing scrapers, enrichment, cleaner HTML-to-text. Only a small part was "the vector DB".
+- **Chunking is a design decision, not a default.** Job ads have natural sections ("Požadujeme", "Nabízíme"). Splitting there keeps a requirement list in one piece. Fixed windows would cut it in half and blur both embeddings.
+- **Context headers.** A chunk saying "home office 2 days a week" means nothing without knowing which job it belongs to. Prefixing "title · company · location" fixes this for both the embedding and the LLM reading the evidence.
+- **Cosine similarity and a threshold.** Vector search *always* returns its nearest neighbours, even when nothing is relevant. A minimum score turns "the least bad match" into "nothing relevant", which the prompt tells the model to say out loud. The starting value 0.30 is a guess until Phase 3 evals calibrate it.
+- **Incremental indexing by content hash.** `sha256(model + chunk text)` is the cache key. A second run with no changes embeds nothing. Changing the embedding model changes every hash, so everything is re-embedded automatically, which it must be, because vectors from different models aren't comparable.
+- **Derived data.** The vector index can be deleted and rebuilt from `jobs.json` and the page cache at any time, for about $0.002.
+
+### Trade-offs made
+| Decision | Chosen | Rejected and why |
+|---|---|---|
+| Blocked sites | Respect 403, 429 and robots.txt; fall back to the snippet | Browser-like headers or headless browsers to get past blocks: against the sites' wishes, brittle, and not something to show in a portfolio |
+| Chunk size | About 400 tokens, section-aware, no overlap | Whole-document embeddings blur topics; 100-token chunks lose context; overlap duplicates evidence and adds cost without helping sectioned text |
+| Duplicate detection | Exact title + company after normalisation | Fuzzy or embedding matching finds more, but a false merge hides a real job, while a missed merge only shows it twice |
+| Vector store | pgvector (HNSW) in Docker | Chroma: easier, but another heavy dependency tree. Brute force in NumPy: fast enough at 600 chunks, but doesn't show the production pattern |
+| Semantic search unavailable | Tool not registered; keyword tools still work | Failing hard: the assistant is useful without RAG, so a missing DB is a warning |
+| Test doubles | Hashing bag-of-words embedder plus an in-memory store | Mocking OpenAI responses: brittle. A real embedding call in unit tests: slow, costs money, nondeterministic |
+
+### Interview questions
+
+**1. How did you choose your chunking strategy?**
+I looked at the documents first. Job ads are short (median about 3,800 characters) and clearly sectioned: about us, responsibilities, requirements, offer. So I split at section headings, packed small sections together up to about 400 tokens, and split only oversized sections at paragraphs. Every chunk gets a "title · company · location" header, so it stands on its own. There's no overlap, because sections are already semantic units. Most jobs end up as 3 to 6 chunks. I'd validate the choice with retrieval evals (hit rate at k) rather than intuition, and that's Phase 3.
+
+**2. Vector search always returns something. How do you handle "nothing relevant"?**
+Two layers. In code, a minimum cosine similarity: if no chunk clears it, the tool returns no results and a note saying "nothing relevant: the best score was 0.24", and it tells the model not to stretch weak matches. In the prompt, the model must say so plainly and must only mention jobs the tools returned. The threshold depends on the model and the data, so it's a setting I calibrate on labelled queries, not a constant I trust.
+
+**3. How does re-indexing work when the data changes daily?**
+`jobs.json` stays the source of truth. Each index run chunks all active jobs and computes `sha256(model + text)` per chunk, then compares with what's stored. New or changed chunks are embedded and upserted; chunks of jobs that disappeared are deleted. An unchanged run embeds nothing. The page fetch is incremental as well: each page is fetched once, and failures are cached with a retry delay (a day for 429, a week for 403).
+
+**4. Most of your jobs only have a 30-character snippet. Isn't your RAG pointless?**
+It's partial, and I measured how partial: 15% of jobs have full text. I didn't hide it. Snippet-only jobs are still indexed, so they're findable by title, but they're labelled `description_source: "snippet"` and the prompt tells the model to say when details are missing. The big source, jobs.cz, blocks automated access, and I chose not to get around that. Better coverage would come from an official feed or partner API, not from scraping harder. The architecture doesn't change when better documents arrive; the index rebuilds for a fraction of a cent.
+
+**5. Why did you put a context header in every chunk?**
+Because chunks are retrieved and read out of context. "Nabízíme 5 týdnů dovolené a home office" matches a hybrid-work query, but without the header neither the embedding nor the LLM knows which job it belongs to, or whether it's even a DevOps role. The header costs about 15 tokens per chunk and makes every chunk self-describing. It also improves ranking, because the job title becomes part of every chunk's meaning.

@@ -22,9 +22,11 @@ Ask questions about the collected jobs in plain language:
 What it demonstrates:
 
 - **Tool calling with a hand-written agent loop** ([scout/agent.py](scout/agent.py)), no framework: an iteration cap, pydantic validation of every tool argument, and tool errors returned to the model so it can recover.
+- **RAG with citations** ([scout/rag/](scout/rag/)): full postings fetched politely (robots.txt, backs off on 403/429), section-aware chunks with context headers, OpenAI embeddings in pgvector, incremental re-indexing by content hash, and a `semantic_search` tool that returns quotable evidence or says plainly that nothing is relevant.
+- **Duplicate grouping:** the same posting on several boards is shown once, with all its URLs.
 - **A swappable LLM provider** behind a one-method protocol ([scout/llm/base.py](scout/llm/base.py)). Claude via the Anthropic SDK today.
-- **Cost visibility:** every answer reports its LLM calls, tokens and USD cost. Haiku is the default (about $0.002 per question).
-- **Offline tests:** a scripted fake LLM tests the loop with no API key and no spend.
+- **Cost visibility:** every answer reports its LLM calls, tokens and USD cost. Haiku is the default (about $0.002 per question); re-embedding everything costs about $0.002.
+- **Offline tests:** a scripted fake LLM, a hashing embedder and an in-memory vector store test everything without API keys. CI also runs a real pgvector integration test.
 
 ```
  question ──▶ scout/agent.py ──── messages + tool schemas ───▶ LLMClient ──▶ Claude API
@@ -32,12 +34,16 @@ What it demonstrates:
       tool_use   ▼    │ tool_result (or is_error)
               ToolRegistry: validate args (pydantic), run, serialize
                  │
-   search_jobs · get_job_detail · list_new_jobs · match_with_cv
-                 │                                     │
-          data/jobs.json  ◀── findwork collect        data/cv.md (gitignored)
+   semantic_search · search_jobs · get_job_detail · list_new_jobs · match_with_cv
+        │                 │                                             │
+   pgvector (Docker)   data/jobs.json  ◀── findwork collect           data/cv.md (gitignored)
+        ▲                 │
+        └── python -m scout.index: fetch pages → data/details/ → chunk → embed (OpenAI)
 ```
 
-Roadmap: RAG over full job descriptions with citations (Phase 2), evals in CI (Phase 3), Docker, observability and cost tracing (Phase 4). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
+Coverage today: 57 of 390 jobs have a full description (StartupJobs, Cocuma, prace.cz). jobs.cz blocks automated access to detail pages and LinkedIn's robots.txt disallows them, so those jobs are searchable by title and snippet only, and answers say so.
+
+Roadmap: evals in CI (Phase 3); Docker, observability and cost tracing (Phase 4). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
 
 ### Run the assistant
 
@@ -48,11 +54,20 @@ ant auth login                              # or: export ANTHROPIC_API_KEY=...
 .venv/bin/python -m scout.ask -v "..."      # -v prints each tool call
 ```
 
-Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`. For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
+Semantic search (optional; without it the assistant uses keyword search):
+
+```bash
+cp .env.example .env                        # set a DB password and OPENAI_API_KEY
+docker compose up -d                        # pgvector on localhost:5433
+set -a; source .env; set +a
+.venv/bin/python -m scout.index             # fetch pages, embed, sync the index (rerun after each collect)
+```
+
+Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`, `SCOUT_DATABASE_URL`, `SCOUT_EMBEDDING_MODEL`, `SCOUT_MIN_SCORE` (default 0.30). For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
 
 Eval results: none yet. Evals arrive in Phase 3.
 
-Example run (Haiku 5.5, 2026-12-05): *"Which jobs ask for CI/CD and offer hybrid work?"*
+Example run (Phase 1, keyword search only; Haiku 5.5, 2026-12-05): *"Which jobs ask for CI/CD and offer hybrid work?"*
 
 ```
   tool: search_jobs({'keywords': ['CI/CD', 'CI CD'], 'limit': 25})
