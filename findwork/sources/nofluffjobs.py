@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -35,21 +37,24 @@ CATEGORY_TERMS = {
 
 
 class NoFluffJobsSource(JobSource):
-    """Uses the site's search API instead of scraping the listing HTML.
+    """Reads the postings that the listing page embeds as JSON.
 
-    The HTML listing for city=praha pads its few exact matches with an
-    "additional results" block of region-wide remote jobs - mostly Poland -
-    and hides the real cities behind a "+1" toggle. The API exposes
-    location.places with country codes, so Polish remote postings can be
-    filtered out reliably.
+    Each listing page (e.g. /cz/praha) ships an Angular ``serverApp-state``
+    script holding the same posting objects as the site's search API,
+    including location.places with country codes, so Polish remote
+    postings can still be filtered out reliably.
+
+    The search API itself is no longer usable: since late 2026 it returns
+    only salary-filtered results (7 of 19 Prague jobs), and without the
+    undocumented ``withSalaryMatch=true`` flag it returns a single posting
+    from Praga, Poland. The listing HTML pads exact matches with
+    region-wide remote jobs, so only the state entry whose ``rawSearch``
+    equals our search is used.
     """
 
     name = "nofluffjobs"
     base_url = "https://nofluffjobs.com"
-    api_url = (
-        "https://nofluffjobs.com/api/search/posting"
-        "?pageTo=1&pageSize=200&salaryCurrency=CZK&salaryPeriod=month&region=cz"
-    )
+    listing_url = "https://nofluffjobs.com/cz"
 
     def fetch(self, config: AppConfig) -> list[JobPosting]:
         jobs: dict[str, JobPosting] = {}
@@ -69,13 +74,36 @@ class NoFluffJobsSource(JobSource):
         return list(jobs.values())
 
     def _search(self, raw_search: str) -> list[dict]:
-        response = self.session.post(self.api_url, json={"rawSearch": raw_search}, timeout=30)
+        response = self.session.get(self._listing_path(raw_search), timeout=30)
         response.raise_for_status()
-        data = response.json()
-        # Only exact matches: data["additionalSearch"] holds the region-wide
-        # remote padding this rewrite exists to avoid.
-        postings = data.get("postings", [])
-        return postings if isinstance(postings, list) else []
+        return self._postings_from_state(response.text, raw_search)
+
+    def _listing_path(self, raw_search: str) -> str:
+        """'city=remote category=devops' -> https://nofluffjobs.com/cz/remote/devops"""
+        criteria = dict(part.split("=", 1) for part in raw_search.split())
+        segments = [criteria[key] for key in ("city", "category") if key in criteria]
+        return "/".join([self.listing_url, *segments])
+
+    def _postings_from_state(self, html: str, raw_search: str) -> list[dict]:
+        match = re.search(r'<script id="serverApp-state" type="application/json">(.*?)</script>', html, re.S)
+        if not match:
+            logger.warning("%s: no embedded state for %r; page layout may have changed", self.name, raw_search)
+            return []
+        text = match.group(1)
+        if "&q;" in text:  # older Angular TransferState escaping
+            for escaped, plain in (("&q;", '"'), ("&s;", "'"), ("&l;", "<"), ("&g;", ">"), ("&a;", "&")):
+                text = text.replace(escaped, plain)
+        state = json.loads(text)
+        for entry in state.values():
+            if isinstance(entry, dict) and entry.get("rawSearch") == raw_search:
+                postings = entry.get("postings")
+                if not isinstance(postings, list):
+                    return []
+                total = entry.get("totalCount")
+                if isinstance(total, int) and total > len(postings):
+                    logger.info("%s: %r shows %d of %d postings (first page only)", self.name, raw_search, len(postings), total)
+                return postings
+        return []
 
     def _categories_for_roles(self, roles: list[str]) -> list[str]:
         categories = []
