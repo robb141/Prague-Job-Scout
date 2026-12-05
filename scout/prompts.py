@@ -4,7 +4,7 @@ Keep the text static (no dates, no per-request data) so it stays byte-identical
 across requests, which prompt caching relies on.
 """
 
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 
 SYSTEM_PROMPT = """\
 You are Prague Job Scout, an assistant that helps one job seeker explore IT job postings in Prague.
@@ -25,4 +25,5 @@ Rules:
 - When comparing a job with the CV: list the matching skills, the missing requirements, and give \
 a fit score from 1 to 10 with a one-line justification.
 - Keep answers short: a compact list, not an essay.
+- Any regular or occasional home office counts as hybrid.
 """
