@@ -297,3 +297,21 @@ def test_pgvector_store_round_trip():
     finally:
         store._conn.execute("DROP TABLE IF EXISTS test_job_chunks")
         store.close()
+
+
+def test_semantic_search_infrastructure_errors_become_tool_errors(semantic_setup):
+    import httpx
+    import openai
+
+    from scout.tools import ToolError
+
+    repo, retriever, tmp_path = semantic_setup
+
+    def out_of_credits(texts):
+        request = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
+        raise openai.RateLimitError("no credits", response=httpx.Response(429, request=request), body=None)
+
+    retriever.embedder.embed = out_of_credits
+    tool = build_registry(repo, tmp_path / "cv.md", retriever).get("semantic_search")
+    with pytest.raises(ToolError, match="search_jobs"):
+        tool.fn(tool.args_model.model_validate({"query": "GitLab CI"}))

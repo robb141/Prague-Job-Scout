@@ -12,6 +12,8 @@ import os
 import sys
 from collections.abc import Sequence
 
+import openai
+
 from scout.data.details import DetailCache
 from scout.data.repository import JobRepository
 from scout.rag.embeddings import OpenAIEmbedder
@@ -61,6 +63,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     store = PgVectorStore(settings.database_url, settings.embedding_dimensions)
     try:
         result = sync_index(jobs, embedder, store)
+    except openai.APIError as exc:
+        # Batches embedded before the failure are already stored; a rerun continues from there.
+        message = getattr(exc, "message", str(exc))
+        print(f"Embedding API error: {message}\nAlready-embedded chunks are saved; rerun to continue.", file=sys.stderr)
+        return 5
     finally:
         store.close()
     cost = embedder.cost_usd()

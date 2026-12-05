@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
+import openai
+import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
 from scout.rag.retriever import Retriever
 
-from .registry import Tool
+from .registry import Tool, ToolError
+
+logger = logging.getLogger(__name__)
 
 EVIDENCE_CHARS = 600
 
@@ -46,7 +51,15 @@ class SemanticResults(BaseModel):
 
 def make_semantic_tool(retriever: Retriever) -> Tool:
     def semantic_search(args: SemanticSearchArgs) -> SemanticResults:
-        retrieval = retriever.search(args.query, args.limit)
+        try:
+            retrieval = retriever.search(args.query, args.limit)
+        except (openai.APIError, psycopg.Error) as exc:
+            # Infrastructure, not a bug: tell the model how to carry on instead of a generic error.
+            logger.warning("semantic_search unavailable: %s", type(exc).__name__)
+            raise ToolError(
+                "Semantic search is unavailable right now (embedding API or vector database error). "
+                "Use search_jobs with several synonyms instead."
+            ) from exc
         results = [
             SemanticHit(
                 id=hit.job.id,

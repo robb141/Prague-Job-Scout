@@ -67,19 +67,23 @@ Optional settings come from environment variables: `SCOUT_MODEL` (default `claud
 
 Eval results: none yet. Evals arrive in Phase 3.
 
-Example run (Phase 1, keyword search only; Haiku 5.5, 2026-12-05): *"Which jobs ask for CI/CD and offer hybrid work?"*
+Example run (Haiku 5.5 with semantic search, 2026-12-05): *"Which jobs ask for CI/CD and offer hybrid work?"*
 
 ```
-  tool: search_jobs({'keywords': ['CI/CD', 'CI CD'], 'limit': 25})
-  tool: search_jobs({'keywords': ['hybrid', 'hybridni', 'home office', 'z domova', 'remote'], 'limit': 25})
-  tool: get_job_detail({'job_id': 'startupjobs:109791'})
-  tool: get_job_detail({'job_id': 'linkedin:4496074325'})
-  tool: get_job_detail({'job_id': 'startupjobs:108567'})
+  tool: semantic_search({'query': 'CI/CD pipelines with GitLab, Jenkins, GitHub Actions or Azure DevOps', 'limit': 10})
+  tool: semantic_search({'query': 'hybrid work, home office some days a week, z domova', 'limit': 10})
+  tool: get_job_detail(...)  x5, in parallel
 
-[completed] 4 LLM calls, 5 tool calls, 25559 in / 1266 out tokens, $0.0032
+[completed] 3 LLM calls, 7 tool calls, 23002 in / 2093 out tokens, $0.0033
 ```
 
-The answer cited each job by ID and URL. It said that no posting clearly matched both conditions, and did not invent one.
+> **Best match: Senior DevOps Engineer, Ciklum** ([startupjobs:109969](https://www.startupjobs.cz/nabidka/109969/senior-devops-engineer))
+> - CI/CD: "Build GitHub Actions CI/CD pipelines from scratch, including OIDC-based role assumption, …"
+> - Hybrid: "Hybrid and remote working options available across our Czech offices in Prague"
+>
+> **Possibly hybrid, but CI/CD not confirmed (snippet only):** Azure DevOps Engineer, ACTUM Digital ([jobs.cz:2001555791](https://www.jobs.cz/rpd/2001555791/)) …
+
+The same question with keyword search only (Phase 1) found no job matching both conditions: it searched for the literal "CI/CD" and saw only 30-character snippets. With RAG it found GitHub Actions and Czech-language matches, quoted the evidence, and kept snippet-only jobs separate as unconfirmed.
 
 ## Setup
 
