@@ -22,10 +22,11 @@ Ask questions about the collected jobs in plain language:
 What it demonstrates:
 
 - **Tool calling with a hand-written agent loop** ([scout/agent.py](scout/agent.py)), no framework: an iteration cap, pydantic validation of every tool argument, and tool errors returned to the model so it can recover.
-- **RAG with citations** ([scout/rag/](scout/rag/)): full postings fetched politely (robots.txt, backs off on 403/429), section-aware chunks with context headers, OpenAI embeddings in pgvector, incremental re-indexing by content hash, and a `semantic_search` tool that returns quotable evidence or says plainly that nothing is relevant.
+- **RAG with citations** ([scout/rag/](scout/rag/)): full postings fetched politely (robots.txt, backs off on 403/429), one chunk per section with a context header, OpenAI embeddings in pgvector, incremental re-indexing by content hash, and a `semantic_search` tool that returns quotable evidence.
+- **Evals that gate pull requests** ([evals/](evals/)): retrieval metrics, deterministic checks and an LLM judge that is itself tested against hand-labelled answers. They found and fixed a retrieval problem that manual testing had missed.
 - **Duplicate grouping:** the same posting on several boards is shown once, with all its URLs.
 - **A swappable LLM provider** behind a one-method protocol ([scout/llm/base.py](scout/llm/base.py)). Claude via the Anthropic SDK today.
-- **Cost visibility:** every answer reports its LLM calls, tokens and USD cost. Haiku is the default (about $0.002 per question); re-embedding everything costs about $0.002.
+- **Cost visibility:** every answer reports its LLM calls, tokens and USD cost. Haiku is the default (typically $0.002 to $0.005 per question); embedding everything costs about $0.014.
 - **Offline tests:** a scripted fake LLM, a hashing embedder and an in-memory vector store test everything without API keys. CI also runs a real pgvector integration test.
 
 ```
@@ -43,7 +44,7 @@ What it demonstrates:
 
 Coverage today: 57 of 390 jobs have a full description (StartupJobs, Cocuma, prace.cz). jobs.cz blocks automated access to detail pages and LinkedIn's robots.txt disallows them, so those jobs are searchable by title and snippet only, and answers say so.
 
-Roadmap: evals in CI (Phase 3); Docker, observability and cost tracing (Phase 4). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
+Roadmap: Docker, observability and cost tracing (Phase 4). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
 
 ### Run the assistant
 
@@ -63,27 +64,50 @@ set -a; source .env; set +a
 .venv/bin/python -m scout.index             # fetch pages, embed, sync the index (rerun after each collect)
 ```
 
-Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`, `SCOUT_DATABASE_URL`, `SCOUT_EMBEDDING_MODEL`, `SCOUT_MIN_SCORE` (default 0.30). For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
+Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`, `SCOUT_DATABASE_URL`, `SCOUT_EMBEDDING_MODEL`, `SCOUT_MIN_SCORE` (default 0.25). For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
 
-Eval results: none yet. Evals arrive in Phase 3.
-
-Example run (Haiku 5.5 with semantic search, 2026-12-05): *"Which jobs ask for CI/CD and offer hybrid work?"*
+Example run (Haiku 5.5 with semantic search, 2026-12-06): *"Which jobs ask for CI/CD experience and offer hybrid work?"*
 
 ```
-  tool: semantic_search({'query': 'CI/CD pipelines with GitLab, Jenkins, GitHub Actions or Azure DevOps', 'limit': 10})
-  tool: semantic_search({'query': 'hybrid work, home office some days a week, z domova', 'limit': 10})
-  tool: get_job_detail(...)  x5, in parallel
+  tool: semantic_search({'query': 'CI/CD pipelines experience required (GitLab CI, Jenkins, Azure DevOps)', 'limit': 10})
+  tool: semantic_search({'query': 'hybrid work, home office days per week, z domova', 'limit': 10})
+  tool: get_job_detail(...)  x8, in parallel
 
-[completed] 3 LLM calls, 7 tool calls, 23002 in / 2093 out tokens, $0.0033
+[completed] 3 LLM calls, 10 tool calls, 33476 in / 3051 out tokens, $0.0049
 ```
 
-> **Best match: Senior DevOps Engineer, Ciklum** ([startupjobs:109969](https://www.startupjobs.cz/nabidka/109969/senior-devops-engineer))
-> - CI/CD: "Build GitHub Actions CI/CD pipelines from scratch, including OIDC-based role assumption, …"
-> - Hybrid: "Hybrid and remote working options available across our Czech offices in Prague"
+> Five of the CI/CD postings I checked also mention hybrid or home-office work. I read the full text of the eight closest CI/CD matches, so this isn't a full survey of all open jobs.
 >
-> **Possibly hybrid, but CI/CD not confirmed (snippet only):** Azure DevOps Engineer, ACTUM Digital ([jobs.cz:2001555791](https://www.jobs.cz/rpd/2001555791/)) …
+> 1. **Senior DevOps Engineer, signageOS (Praha 6)** ([startupjobs:109363](https://www.startupjobs.cz/nabidka/109363/senior-devops-engineer-cloud-infrastructure-and-architecture))
+>    - CI/CD: "Experience with CI/CD, infrastructure automation, monitoring and troubleshooting"
+>    - Hybrid: "Flexible working hours & hybrid setup - minimum 3 days per week in the office, ideally more."
+> 2. **QA & AI Engineer, Livesport** ([startupjobs:109245](https://www.startupjobs.cz/nabidka/109245/qa-ai-engineer))
+>    - CI/CD: "integrovat sady do GitLab CI/CD"
+>    - Hybrid: "v hybridním modelu (2 HO, 3 onsite)"
+> 3. …
 
-The same question with keyword search only (Phase 1) found no job matching both conditions: it searched for the literal "CI/CD" and saw only 30-character snippets. With RAG it found GitHub Actions and Czech-language matches, quoted the evidence, and kept snippet-only jobs separate as unconfirmed.
+### Evals
+
+```bash
+set -a; source .env; set +a                 # OPENAI_API_KEY; Anthropic as above
+.venv/bin/python -m evals.run               # everything, about $0.04
+.venv/bin/python -m evals.run --suite retrieval            # seconds, under $0.001
+.venv/bin/python -m evals.run --case visa --report evals/reports/visa.json   # one question, with its answer
+```
+
+They use an invented corpus and CV, never `data/`. Results of 2026-12-06 (prompt v4, Haiku 5.5 as assistant and judge, each question asked 3 times):
+
+| Metric | Result | CI minimum |
+|---|---|---|
+| Retrieval hit rate@5 (22 labelled queries) | 0.95 | 0.90 |
+| Retrieval recall@5 / MRR | 0.93 / 0.93 | 0.88 / 0.88 |
+| Judge agrees with hand-labelled answers | 10 of 10 | 0.90 |
+| Questions passing all checks and the judge | 55 of 63 (87%) | 0.75 |
+| Answers without invented job ids or URLs | 63 of 63 | 0.95 |
+
+When evals were introduced, retrieval hit rate was 0.68 and the previous prompt passed 69% of the questions. What changed and why: [docs/LEARNINGS.md](docs/LEARNINGS.md), Phase 3.
+
+In CI, lint and offline tests run on every PR. [Evals](.github/workflows/evals.yml) run on PRs that touch `scout/`, `evals/` or the dependencies. They need the repository secrets `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
 
 ## Setup
 
@@ -113,8 +137,9 @@ Then visit http://127.0.0.1:8000.
 ## Test
 
 ```bash
-.venv/bin/pip install pytest
-.venv/bin/python -m pytest
+.venv/bin/pip install -e ".[ai,test,lint]"
+.venv/bin/python -m pytest                  # offline, no API keys needed
+.venv/bin/ruff check .
 ```
 
 ## Notes

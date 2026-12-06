@@ -107,7 +107,7 @@ Roughly quadratically in input tokens. Each iteration re-sends the system prompt
 - **Retrieval quality is capped by document quality.** Most of the work in this phase went into getting real text: fixing scrapers, enrichment, cleaner HTML-to-text. Only a small part was "the vector DB".
 - **Chunking is a design decision, not a default.** Job ads have natural sections ("Požadujeme", "Nabízíme"). Splitting there keeps a requirement list in one piece. Fixed windows would cut it in half and blur both embeddings.
 - **Context headers.** A chunk saying "home office 2 days a week" means nothing without knowing which job it belongs to. Prefixing "title · company · location" fixes this for both the embedding and the LLM reading the evidence.
-- **Cosine similarity and a threshold.** Vector search *always* returns its nearest neighbours, even when nothing is relevant. A minimum score turns "the least bad match" into "nothing relevant", which the prompt tells the model to say out loud. The starting value 0.30 is a guess until Phase 3 evals calibrate it.
+- **Cosine similarity and a threshold.** Vector search *always* returns its nearest neighbours, even when nothing is relevant. A minimum score turns "the least bad match" into "nothing relevant", which the prompt tells the model to say out loud. The starting value 0.30 was a guess. *Phase 3 measured it: no threshold separates relevant from irrelevant here.*
 - **Incremental indexing by content hash.** `sha256(model + chunk text)` is the cache key. A second run with no changes embeds nothing. Changing the embedding model changes every hash, so everything is re-embedded automatically, which it must be, because vectors from different models aren't comparable.
 - **Derived data.** The vector index can be deleted and rebuilt from `jobs.json` and the page cache at any time, for about $0.002.
 
@@ -115,7 +115,7 @@ Roughly quadratically in input tokens. Each iteration re-sends the system prompt
 | Decision | Chosen | Rejected and why |
 |---|---|---|
 | Blocked sites | Respect 403, 429 and robots.txt; fall back to the snippet | Browser-like headers or headless browsers to get past blocks: against the sites' wishes, brittle, and not something to show in a portfolio |
-| Chunk size | About 400 tokens, section-aware, no overlap | Whole-document embeddings blur topics; 100-token chunks lose context; overlap duplicates evidence and adds cost without helping sectioned text |
+| Chunk size *(changed in Phase 3)* | About 400 tokens, section-aware, no overlap | Whole-document embeddings blur topics; 100-token chunks lose context; overlap duplicates evidence and adds cost without helping sectioned text |
 | Duplicate detection | Exact title + company after normalisation | Fuzzy or embedding matching finds more, but a false merge hides a real job, while a missed merge only shows it twice |
 | Vector store | pgvector (HNSW) in Docker | Chroma: easier, but another heavy dependency tree. Brute force in NumPy: fast enough at 600 chunks, but doesn't show the production pattern |
 | Semantic search unavailable | Tool not registered; keyword tools still work | Failing hard: the assistant is useful without RAG, so a missing DB is a warning |
@@ -123,10 +123,10 @@ Roughly quadratically in input tokens. Each iteration re-sends the system prompt
 
 ### Interview questions
 
-**1. How did you choose your chunking strategy?**
+**1. How did you choose your chunking strategy?** *(the Phase 2 answer; Phase 3 question 1 has what measurement changed)*
 I looked at the documents first. Job ads are short (median about 3,800 characters) and clearly sectioned: about us, responsibilities, requirements, offer. So I split at section headings, packed small sections together up to about 400 tokens, and split only oversized sections at paragraphs. Every chunk gets a "title · company · location" header, so it stands on its own. There's no overlap, because sections are already semantic units. Most jobs end up as 3 to 6 chunks. I'd validate the choice with retrieval evals (hit rate at k) rather than intuition, and that's Phase 3.
 
-**2. Vector search always returns something. How do you handle "nothing relevant"?**
+**2. Vector search always returns something. How do you handle "nothing relevant"?** *(the Phase 2 answer; see Phase 3 question 2)*
 Two layers. In code, a minimum cosine similarity: if no chunk clears it, the tool returns no results and a note saying "nothing relevant: the best score was 0.24", and it tells the model not to stretch weak matches. In the prompt, the model must say so plainly and must only mention jobs the tools returned. The threshold depends on the model and the data, so it's a setting I calibrate on labelled queries, not a constant I trust.
 
 **3. How does re-indexing work when the data changes daily?**
@@ -137,3 +137,73 @@ It's partial, and I measured how partial: 15% of jobs have full text. I didn't h
 
 **5. Why did you put a context header in every chunk?**
 Because chunks are retrieved and read out of context. "Nabízíme 5 týdnů dovolené a home office" matches a hybrid-work query, but without the header neither the embedding nor the LLM knows which job it belongs to, or whether it's even a DevOps role. The header costs about 15 tokens per chunk and makes every chunk self-describing. It also improves ranking, because the job title becomes part of every chunk's meaning.
+
+---
+
+## Phase 3: Evals and CI
+
+### What was built
+- **A fixed eval corpus** (`evals/corpus.yaml`): 35 invented Czech and English postings and an invented CV. It contains traps: a job that says "home office nenabízíme" (we don't offer home office), data pipelines that aren't CI/CD, a duplicate, an expired job, and a posting with a prompt injection.
+- **Retrieval eval:** 31 queries (22 with labelled answers, 9 with none). Measures hit rate@5, recall@5 and MRR, and shows all of them for a range of `min_score` values.
+- **Agent eval:** 21 questions. Deterministic checks (right jobs cited, no invented ids or URLs, quotes copied exactly, right tool, right language), then an LLM judge for faithfulness and completeness.
+- **A test for the judge:** 10 hand-labelled answers, 4 good and 6 with one realistic mistake each.
+- **CI:** lint and offline tests on every PR. Evals run only when a PR touches `scout/`, `evals/` or the dependencies, and fail below `evals/thresholds.yaml`. One run costs about $0.04.
+
+### What the evals found
+The first run said retrieval found a right job for only **68%** of the queries. It had looked fine in every manual test.
+
+| Retrieval configuration | Synthetic hit@5 / MRR | Real postings hit@5 / MRR |
+|---|---|---|
+| Phase 2: `3-small`, sections packed to ~400 tokens | 0.82 / 0.74 | 0.61 / 0.44 |
+| `3-small`, one section per chunk, up to 120 tokens | 0.95 / 0.86 | 0.70 / 0.54 |
+| **`3-large` at 1536 dimensions, one section per chunk** | **0.95 / 0.93** | **0.79 / 0.64** |
+
+These rows have no score cut-off and leave out jobs.cz badges such as "Odpověď do 2 týdnů" (reply within 2 weeks). The 68% was measured with the 0.30 cut-off and with the badges. The "real" column is a known-item test: Haiku wrote a search phrase for a random passage of each of the 57 full postings, half in Czech and half in English, and the retriever had to find that posting among all 390. With 57 queries, one query is 1.8 points, so only the large differences mean something.
+
+| Agent, share of runs passed | Result |
+|---|---|
+| First run, with mistakes in the evals themselves | 15 of 42 |
+| Same prompt (v3), evals corrected | 29 of 42 (69%) |
+| Prompt v4, final evals | 55 of 63 (87%) |
+
+Part of the last step comes from the judge: it was also given three product facts it needed (Prague, IT, the definition of hybrid), so the prompt alone isn't responsible for all 18 points.
+
+Defects found and fixed: the prompt claimed postings are "collected daily" (they aren't), translations were presented as quotes, internal rules leaked into answers, snippets were cut mid-word so the model guessed the rest, pgvector's HNSW index returned at most 40 rows by default, and a hung API request could block a question for 10 minutes.
+
+**Known weaknesses, left visible:** Haiku still sometimes puts a translation in quotation marks (the `stack-unknown` case failed in all three final runs) and sometimes generalises about postings it didn't read (`visa`).
+
+### Key concepts
+- **Evals are tests for behaviour you can't assert exactly.** Unit tests check that the loop validates arguments. Evals check that answers are right often enough, so they produce rates and thresholds, not a single pass or fail.
+- **Evaluate retrieval and generation separately.** If the right posting was never retrieved, no prompt can fix the answer. The retrieval eval takes seconds, costs under $0.001 and points at the layer that's broken.
+- **Deterministic checks first, the judge last.** "Is this id in a tool result?" is free, exact and never changes its mind. The judge handles only what code can't: is this claim supported, was the whole question answered?
+- **Validate the judge.** An LLM judge is a classifier, so it needs labelled data too. It also needs the evidence, the tool calls and the product facts. Without them it called true statements invented.
+- **Read the failures before changing the prompt.** About half of the first failures were mistakes in the evals. Tuning the prompt against them would have made the assistant worse.
+- **Absolute similarity scores aren't comparable across queries.** Czech queries scored 0.35 to 0.55 against any Czech text, while correct English matches scored 0.20 to 0.35. Scores rank results within one query. They don't say whether a result is relevant.
+
+### Trade-offs made
+| Decision | Chosen | Rejected and why |
+|---|---|---|
+| Eval data | Synthetic corpus in the repo | Real `jobs.json`: changes on every run, republishes scraped text, and a CV must not reach CI. The cost is realism, so the retrieval choice was also checked on real postings locally |
+| Off-topic queries | The LLM decides from the evidence; `min_score` 0.25 only drops noise | A strict threshold: rejecting all off-topic queries needs 0.50, which loses 73% of the good ones |
+| Judge output | Three yes/no criteria with a reason | A 1 to 10 score: hard to calibrate, and nobody can say what separates a 6 from a 7 |
+| Judge model | Haiku, the same model as the assistant | Sonnet costs about 20 times more per token, and Haiku agreed with every hand label. The risk is shared blind spots, which is why the deterministic checks carry most of the weight |
+| Vector store in evals | In memory, exact search | Postgres: the same results at about 100 chunks, with more setup. pgvector has its own integration test |
+| Gate | Below the lowest observed run (75%, observed 86 to 90%) | 100%: it would fail at random, and people would learn to ignore it |
+| Embedding model | `3-large`, about $0.014 to index everything | `3-small` is 6.5 times cheaper, but the difference is about one cent per full index |
+
+### Interview questions
+
+**1. Did the evals change any decision you had already made?**
+Yes, the chunking. I had packed sections into roughly 400-token chunks, which sounded sensible. The eval showed that one vector then averaged duties, requirements and benefits, and a single line like "visa sponsorship" disappeared. I compared twelve combinations of chunker and embedding model on labelled synthetic queries and on a known-item test over real postings. Both pointed the same way: one section per chunk, and the larger embedding model because many searches cross between Czech and English. On real postings, hit rate at 5 went from 0.61 to 0.79.
+
+**2. How did you calibrate the similarity threshold?**
+I tried to, and the data said a threshold was the wrong tool. Off-topic Czech queries scored higher than correct English matches, because the embedding partly encodes language. Rejecting all off-topic queries would have dropped 73% of the good ones. So the threshold is now a low noise filter, and the LLM decides relevance from the evidence passage. The agent eval has cases for that: a truck driver, a COBOL developer and an expired posting. If I needed a hard cut-off, I'd add a reranker, which scores the query and the passage together.
+
+**3. Why should anyone trust an LLM judging another LLM?**
+They shouldn't by default. I limited the judge to what code can't check, gave it yes/no criteria and the same evidence the assistant saw, and tested it on hand-labelled answers, including subtle ones such as one invented bonus in an otherwise correct answer. Its agreement with those labels is a CI gate of its own. Ten labels are few, so the next step would be to label real failures over time and watch agreement separately for good and bad answers.
+
+**4. Evals are nondeterministic. How do you use them as a CI gate without flaky builds?**
+I measured the variation first: three runs passed 18, 19 and 18 of 21 cases. The threshold sits below that, at 16, but above the old prompt's average, so it catches a real regression. Invented ids have a much stricter limit, because they should essentially never happen. A missing key or an API outage has its own exit code, so it doesn't look like a quality drop. And evals run only when a PR touches something that can change answers.
+
+**5. How do you protect secrets when CI runs code from pull requests?**
+Unit tests need no keys at all, because the model and the embeddings are faked. The evals job uses the `pull_request` event, where GitHub gives fork PRs no secrets, and it skips forks explicitly. I avoid `pull_request_target`, which would run a stranger's code with my keys. The workflow's GitHub token is read-only, the API keys should come from a separate project with a spend limit, and the eval data is synthetic, so logs and artifacts contain nothing private.

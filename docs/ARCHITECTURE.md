@@ -33,7 +33,7 @@ Status: **Phase 0 proposal, awaiting review.** The decisions marked *(open)* sti
                 │  jobs.json + state.json committed to the `state` branch                              │
                 └──────────────────────────────────────────────────────────────────────────────────────┘
 
-   python -m scout.ask "…"          MCP server (Phase 5)            evals/run_evals.py (Phase 3)
+   python -m scout.ask "…"          MCP server (Phase 5)            evals/run.py (Phase 3)
             │                              │                                │
             └──────────────┬───────────────┴────────────────────────────────┘
                            ▼
@@ -86,10 +86,12 @@ scout/
   observability.py           JSON logging, trace/span context, cost accumulation
   mcp_server.py              Phase 5
 evals/
-  cases.yaml                 ~20 questions: expected job IDs / facts / must-not-include
-  fixtures/jobs_snapshot.json  frozen data, so scores are comparable across commits
-  fixtures/cv_sample.md      synthetic CV (the real data/cv.md is gitignored, so CI can't see it)
-  run_evals.py               retrieval hit rate + deterministic checks + LLM-as-judge
+  corpus.yaml, cv.md         synthetic postings and CV: fixed, so scores are comparable across commits
+  cases.yaml                 21 questions: expected job IDs / facts / must-not-include
+  retrieval_queries.yaml     labelled queries for the retriever alone
+  judge_cases.yaml           hand-labelled answers that test the judge
+  thresholds.yaml            minimum values; below them, CI fails
+  run.py                     retrieval hit rate + deterministic checks + LLM-as-judge
 tests/scout/                 unit tests, LLM replaced by a scripted FakeLLMClient
 docs/ARCHITECTURE.md, docs/LEARNINGS.md
 Dockerfile, docker-compose.yml   Phase 4
@@ -118,8 +120,8 @@ Deliberately **not** used: LangChain, LlamaIndex, eval frameworks (promptfoo, de
 | Phase | Deliverable | Notes |
 |---|---|---|
 | 1 | Agent loop + 4 tools over `jobs.json`, `scout.ask` CLI, unit tests with a fake LLM | You write `agent.py` from hints; I review it |
-| 2 | Enrichment → chunking → embeddings → index; `semantic_search` tool; citations; "no relevant results" behaviour; incremental re-index | Chunking: section-aware, ~400 tokens, each chunk prefixed with "title · company · location" |
-| 3 | `evals/` + CI: ruff, mypy, pytest (mocked), evals on PRs touching `scout/prompts.py`, `scout/tools/**`, `scout/rag/**`, `evals/**` | Evals job skipped for Dependabot and fork PRs, which have no secrets |
+| 2 | Enrichment → chunking → embeddings → index; `semantic_search` tool; citations; "no relevant results" behaviour; incremental re-index | Chunking: section-aware, ~400 tokens (one section of up to ~120 tokens since Phase 3), each chunk prefixed with "title · company · location" |
+| 3 | `evals/` + CI: ruff, pytest (mocked), evals on PRs touching `scout/**` or `evals/**` | Evals job skipped for Dependabot and fork PRs, which have no secrets |
 | 4 | Dockerfile, compose (app + DB), JSON traces with tokens and cost, env-only secrets, Key Vault / OIDC doc | |
 | 5 | MCP server reusing the same tool registry | |
 
@@ -132,7 +134,7 @@ Deliberately **not** used: LangChain, LlamaIndex, eval frameworks (promptfoo, de
 ## 7. Open decisions
 
 1. **LLM provider.** Recommended: **Claude via the Anthropic SDK**. Use Haiku 5.5 for development and evals, and Sonnet 5.5 as a quality comparison and for demos. The same Claude models are on Microsoft Foundry (`AnthropicFoundry` client), so "move to Foundry" means swapping the client constructor. Azure OpenAI GPT models would be a second ~80-line adapter. Their tool-calling wire format differs, which makes the `LLMClient` abstraction worth having and is a good interview topic.
-2. **Embeddings.** Recommended: **OpenAI `text-embedding-3-small`**. It's multilingual, the corpus costs cents to embed, and the model is also on Azure OpenAI. The alternative is local `fastembed` with a multilingual model: no API key and free, but a larger image and a model download in CI.
+2. **Embeddings.** Recommended: **OpenAI `text-embedding-3-small`** (changed to `3-large` in Phase 3, after measuring). It's multilingual, the corpus costs cents to embed, and the model is also on Azure OpenAI. The alternative is local `fastembed` with a multilingual model: no API key and free, but a larger image and a model download in CI.
 3. **Vector store.** Recommended: **pgvector in Docker**.
    - *For:* small Python dependencies; one SQL query combines vector similarity with filters (`first_seen_at > now() - '7 days' AND district …`); compose "app + DB" falls out naturally; it maps to Azure Database for PostgreSQL, which supports pgvector; and it lets you talk about HNSW indexes.
    - *Against:* you need `docker compose up db` before using RAG, and the CI evals job needs a Postgres service container.
