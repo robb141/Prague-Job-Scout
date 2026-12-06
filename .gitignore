@@ -11,3 +11,6 @@ data/details/
 data/cv.md
 .env
 *.egg-info/
+
+# Eval reports (python -m evals.run --report evals/reports/...)
+evals/reports/

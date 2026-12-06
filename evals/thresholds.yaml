@@ -1,0 +1,19 @@
+# Minimum values; `python -m evals.run` exits 1 when a measured metric is lower.
+#
+# Set from the baseline of 2026-12-06 (prompt v4, claude-haiku-5-5), with room for
+# normal run-to-run variation. Raise them when the baseline improves. If one needs
+# lowering, say why in the PR.
+
+# Nearly deterministic, so the margin is small. Baseline: 0.95 / 0.93 / 0.93
+retrieval_hit_rate: 0.90
+retrieval_recall: 0.88
+retrieval_mrr: 0.88
+# retrieval_off_topic_rejected is reported but not gated: no min_score rejects
+# off-topic queries without losing good ones, so that is the LLM's job.
+
+# If the judge disagrees with people, its verdicts below mean nothing. Baseline: 1.00
+judge_agreement: 0.90
+
+# 21 questions, one run. Baseline over 3 runs: 18, 19 and 18 of 21 passed.
+agent_pass_rate: 0.75      # at least 16 of 21
+agent_grounded_rate: 0.95  # at most one answer with an invented id or URL; baseline 1.00
