@@ -1,22 +1,23 @@
 """Split a job posting into retrieval chunks.
 
-Strategy: section-aware packing, ~400 tokens, with a context header.
+Strategy: one section per chunk, at most ~120 tokens, with a context header.
 
 - Job ads are naturally sectioned ("Požadujeme", "Nabízíme", "What you'll do").
   Splitting at section boundaries keeps a requirement list together, so a
   query like "Terraform and AKS" matches one coherent chunk instead of two
   half-lists. Fixed-size windows would cut mid-list.
-- ~400 tokens: small enough that one chunk is about one topic (sharper
-  embeddings, cheap to quote back to the LLM), large enough that most job
-  ads are 1-4 chunks. Small sections are packed together up to the limit;
-  oversized ones are split at paragraphs, then lines.
+- Small chunks, chosen by measurement (docs/LEARNINGS.md, Phase 3). Phase 2 packed
+  sections together up to ~400 tokens, so one vector averaged duties, requirements
+  and benefits, and a single line such as "visa sponsorship" was lost. Sections are
+  no longer merged; oversized ones are split at paragraphs, then lines.
 - Every chunk starts with "title · company · location". A chunk that says
   only "Nabízíme home office 2 dny v týdnu" is useless alone; with the
   header, both the embedding and the LLM know which job it belongs to.
 - No overlap between chunks: sections are already semantic units, and overlap
   would add embedding cost and duplicate evidence in results.
-- A job with no description still gets one chunk (header + snippet), so it
-  can be found by its title.
+- A job with no description still gets one chunk (the header), so it can be
+  found by its title. Listing badges ("Odpověď do 2 týdnů") are removed first:
+  they say nothing about the job but attract every Czech query.
 """
 
 from __future__ import annotations
@@ -27,7 +28,10 @@ from dataclasses import dataclass
 
 from scout.data.repository import Job
 
-MAX_CHUNK_TOKENS = 400
+MAX_CHUNK_TOKENS = 120  # of body text; the header comes on top
+
+# jobs.cz badges about the hiring process, not the job.
+_BOILERPLATE = re.compile(r"odpověď do \d+ \w+|odpovězte teď a budete mezi prvními", re.IGNORECASE)
 
 # Lines that open a section: short and ending with ":" ("Požadujeme:"), Markdown
 # headings, or common Czech/English section titles on their own line.
@@ -113,8 +117,8 @@ def _pack(pieces: list[str], budget: int, separator: str = "\n\n") -> list[str]:
 
 def chunk_job(job: Job, max_tokens: int = MAX_CHUNK_TOKENS) -> list[Chunk]:
     head = header(job)
-    budget = max(50, max_tokens - approx_tokens(head) - 2)
-    bodies = _pack(split_sections(job.description), budget) if job.description.strip() else [""]
+    sections = split_sections(_BOILERPLATE.sub("", job.description))
+    bodies = [body for section in sections for body in _pack([section], max_tokens)] or [""]
     return [
         Chunk(f"{job.id}#{index}", job.id, index, f"{head}\n\n{body}".strip())
         for index, body in enumerate(bodies)

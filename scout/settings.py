@@ -26,11 +26,12 @@ class Settings:
     cv_path: Path = ROOT / "data" / "cv.md"
     details_path: Path = ROOT / "data" / "details"
     database_url: str | None = None  # None -> semantic search disabled
-    embedding_model: str = "text-embedding-3-small"
-    embedding_dimensions: int = 1536
-    # Cosine similarity below this counts as "not relevant". A starting value for
-    # text-embedding-3-small; Phase 3 evals calibrate it on labelled queries.
-    min_score: float = 0.30
+    embedding_model: str = "text-embedding-3-large"
+    embedding_dimensions: int = 1536  # shortened from 3072: pgvector indexes at most 2000
+    # Cosine similarity below this is dropped. Only a noise filter: on the labelled queries no
+    # value separates relevant from irrelevant (Czech queries score high against any Czech text),
+    # and 0.25 is below where good matches start to disappear. The LLM judges relevance.
+    min_score: float = 0.25
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:

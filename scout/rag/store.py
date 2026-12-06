@@ -22,6 +22,9 @@ class SearchHit:
     score: float  # cosine similarity, higher is closer
 
 
+MAX_RESULTS = 200  # covers the largest request: 10 jobs x the retriever's over-fetch
+
+
 class VectorStore(Protocol):
     def index_state(self) -> dict[str, str]:
         """chunk_id -> content_hash for everything stored."""
@@ -35,7 +38,7 @@ class VectorStore(Protocol):
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
     return dot / norm if norm else 0.0
 
@@ -81,6 +84,8 @@ class PgVectorStore:
         self._conn: Any = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
         self._conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         register_vector(self._conn)
+        # An HNSW scan returns at most ef_search rows (default 40), whatever LIMIT says.
+        self._conn.execute(f"SET hnsw.ef_search = {MAX_RESULTS}")
         self._ensure_schema()
 
     def _ensure_schema(self) -> None:

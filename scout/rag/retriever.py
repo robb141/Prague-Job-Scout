@@ -10,6 +10,11 @@ from .embeddings import Embedder
 from .store import VectorStore
 
 
+# Chunks fetched per requested job. One ad has 10-20 small chunks and several often
+# match, so a low factor returns fewer jobs than asked for.
+OVERFETCH = 20
+
+
 @dataclass(frozen=True)
 class JobHit:
     job: Job
@@ -33,7 +38,7 @@ class Retriever:
     def search(self, query: str, limit: int = 5) -> Retrieval:
         vector = self.embedder.embed([query])[0]
         # Over-fetch chunks: several may belong to the same job, and some may be stale.
-        chunk_hits = self.store.search(vector, limit * 5)
+        chunk_hits = self.store.search(vector, limit * OVERFETCH)
         active = {job.id: job for job in self.repo.active()}
 
         best_per_job: dict[str, JobHit] = {}

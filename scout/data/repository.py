@@ -137,6 +137,10 @@ class JobRepository:
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id.strip())
 
+    def all(self) -> list[Job]:
+        """Every known job, including expired ones and grouped duplicates."""
+        return list(self._jobs.values())
+
     def active(self) -> list[Job]:
         """Jobs from the latest run, one per posting (cross-board duplicates grouped)."""
         return list(self._active)

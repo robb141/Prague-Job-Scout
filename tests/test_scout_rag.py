@@ -14,6 +14,7 @@ import requests
 
 from scout.data.details import DetailCache, DetailRecord
 from scout.data.repository import Job, JobRepository, duplicate_key
+from scout.rag import index_matches
 from scout.rag.chunking import approx_tokens, chunk_job, header, split_sections
 from scout.rag.embeddings import HashingEmbedder
 from scout.rag.enrich import enrich, extract_description, html_to_text
@@ -190,10 +191,34 @@ def test_every_chunk_carries_the_job_header():
     assert [chunk.chunk_id for chunk in chunks][:2] == ["test:1#0", "test:1#1"]
 
 
-def test_sections_split_at_headings_and_small_ones_are_packed():
+def test_every_section_becomes_its_own_chunk():
     text = "O nás:\nJsme firma.\nPožadujeme:\n- Python\nNabízíme:\n- 5 týdnů dovolené"
     assert split_sections(text) == ["O nás:\nJsme firma.", "Požadujeme:\n- Python", "Nabízíme:\n- 5 týdnů dovolené"]
-    assert len(chunk_job(make_job(description=text))) == 1  # all small: packed into one chunk
+    assert [chunk.text.split("\n\n", 1)[1] for chunk in chunk_job(make_job(description=text))] == split_sections(text)
+
+
+def test_listing_badges_are_not_embedded():
+    (only,) = chunk_job(make_job(description="Odpověď do 2 týdnů Možnost občasné práce z domova"))
+    assert only.text.endswith("\n\nMožnost občasné práce z domova")
+    (header_only,) = chunk_job(make_job(description="Odpověď do 2 týdnů"))
+    assert header_only.text == header(make_job())
+
+
+def test_index_from_another_model_is_detected(tmp_path):
+    repo = JobRepository([make_job(description="Terraform and Kubernetes")])
+    embedder, store = HashingEmbedder(), InMemoryVectorStore()
+    assert not index_matches(repo, embedder.model, store)  # empty index
+    sync_index(repo.active(), embedder, store)
+    assert index_matches(repo, embedder.model, store)
+    assert not index_matches(repo, "another-model", store)
+
+
+def test_jobs_with_many_matching_chunks_do_not_crowd_out_others():
+    sections = "\n".join(f"Section {i}:\n- kubernetes" for i in range(15))
+    jobs = [make_job(f"test:{i}", title=f"Job {i}", company=f"Company {i}", description=sections) for i in range(5)]
+    repo, embedder, store = JobRepository(jobs), HashingEmbedder(), InMemoryVectorStore()
+    sync_index(repo.active(), embedder, store)
+    assert len(Retriever(embedder, store, repo, min_score=0.0).search("kubernetes", 5).hits) == 5
 
 
 def test_job_without_description_still_gets_a_title_chunk():
@@ -294,6 +319,12 @@ def test_pgvector_store_round_trip():
 
         sync_index(jobs[:1], embedder, store)
         assert set(store.index_state()) == {"p:1#0"}
+
+        # More than hnsw.ef_search's default of 40, through the index.
+        many = [make_job(f"p:{i}", title=f"Job {i}", company=f"Company {i}") for i in range(150)]
+        sync_index(many, embedder, store)
+        store._conn.execute("SET enable_seqscan = off")
+        assert len(store.search(embedder.embed(["Job"])[0], limit=100)) == 100
     finally:
         store._conn.execute("DROP TABLE IF EXISTS test_job_chunks")
         store.close()

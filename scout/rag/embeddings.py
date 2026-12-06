@@ -25,14 +25,17 @@ class Embedder(Protocol):
 
 
 class OpenAIEmbedder:
-    """text-embedding-3-small: cheap ($0.02 / 1M tokens), multilingual, 1536 dimensions.
+    """text-embedding-3-large, shortened to 1536 dimensions.
+
+    $0.13 / 1M tokens, so indexing everything costs cents. It matches Czech and English
+    text with each other clearly better than 3-small (docs/LEARNINGS.md, Phase 3).
 
     The API key comes from OPENAI_API_KEY, read by the SDK, never by our code.
     """
 
     def __init__(
         self,
-        model: str = "text-embedding-3-small",
+        model: str = "text-embedding-3-large",
         dimensions: int = 1536,
         batch_size: int = 128,
         client: Any = None,
@@ -40,7 +43,8 @@ class OpenAIEmbedder:
         if client is None:
             import openai  # optional dependency, imported only when used
 
-            client = openai.OpenAI()
+            # The SDK waits 10 minutes by default; one hung request would freeze a question that long.
+            client = openai.OpenAI(timeout=30.0, max_retries=3)
         self._client = client
         self.model = model
         self.dimensions = dimensions

@@ -33,6 +33,14 @@ from .base import (
     UserMessage,
 )
 
+
+def is_auth_error(exc: Exception) -> bool:
+    """Rejected credentials, or none at all (for which the SDK raises a plain TypeError)."""
+    return isinstance(exc, anthropic.AuthenticationError) or (
+        isinstance(exc, TypeError) and "authentication method" in str(exc)
+    )
+
+
 _KNOWN_STOP_REASONS = set(get_args(StopReason))
 
 
@@ -48,8 +56,9 @@ class AnthropicClient:
         self.model = model
         self.max_tokens = max_tokens
         self.effort = effort
-        # The SDK reads credentials from the environment and retries 429/5xx itself.
-        self._client = client or anthropic.Anthropic()
+        # The SDK reads credentials from the environment and retries 429/5xx and timeouts itself.
+        # Its default timeout is 10 minutes, far too long for an interactive answer.
+        self._client = client or anthropic.Anthropic(timeout=120.0)
 
     def complete(
         self,

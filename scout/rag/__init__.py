@@ -7,9 +7,20 @@ import os
 from scout.data.repository import JobRepository
 from scout.settings import Settings
 
+from .chunking import chunk_job
 from .embeddings import OpenAIEmbedder
 from .retriever import Retriever
-from .store import PgVectorStore
+from .store import PgVectorStore, VectorStore
+
+
+def index_matches(repo: JobRepository, model: str, store: VectorStore) -> bool:
+    """False when no stored chunk was built by the current chunker and embedding model.
+
+    Vectors from different models aren't comparable: a search would run without
+    an error and return nonsense. The content hash covers text and model.
+    """
+    stored = set(store.index_state().values())
+    return any(chunk.content_hash(model) in stored for job in repo.active() for chunk in chunk_job(job))
 
 
 def open_retriever(settings: Settings, repo: JobRepository) -> tuple[Retriever | None, str | None]:
@@ -26,5 +37,7 @@ def open_retriever(settings: Settings, repo: JobRepository) -> tuple[Retriever |
         store = PgVectorStore(settings.database_url, settings.embedding_dimensions)
     except Exception as exc:  # psycopg.OperationalError and friends; keep the import optional
         return None, f"cannot connect to the vector database ({type(exc).__name__}); is `docker compose up -d` running?"
+    if not index_matches(repo, settings.embedding_model, store):
+        return None, "the index is empty or built with other settings; run `python -m scout.index --skip-fetch`"
     embedder = OpenAIEmbedder(settings.embedding_model, settings.embedding_dimensions)
     return Retriever(embedder, store, repo, settings.min_score), None
