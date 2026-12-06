@@ -61,6 +61,13 @@ class ToolRegistry:
         return [tool.spec() for tool in self._tools.values()]
 
 
+def shorten(text: str, limit: int) -> str:
+    """Cut at a word boundary and mark the cut. Given half a word, the model guesses the rest."""
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(None, 1)[0] + " …"
+
+
 def serialize_result(value: object) -> str:
     """Turn a tool's return value into the string the model receives (compact JSON)."""
     if isinstance(value, str):

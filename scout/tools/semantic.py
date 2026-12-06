@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scout.rag.retriever import Retriever
 
-from .registry import Tool, ToolError
+from .registry import Tool, ToolError, shorten
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ def make_semantic_tool(retriever: Retriever) -> Tool:
                 district=hit.job.district,
                 url=hit.job.url,
                 score=round(hit.score, 3),
-                evidence=hit.evidence[:EVIDENCE_CHARS] or "(no description; matched on title only)",
+                evidence=shorten(hit.evidence, EVIDENCE_CHARS) or "(no description; matched on title only)",
                 description_source=hit.job.description_source,
                 also_at=list(hit.job.also_at) or None,
             )
@@ -91,7 +91,8 @@ def make_semantic_tool(retriever: Retriever) -> Tool:
             "Find open Prague jobs by meaning over their full descriptions: skills, tech stack, "
             "responsibilities, benefits, work arrangements. Prefer this over search_jobs for concepts "
             "with many phrasings (e.g. 'CI/CD' also finds GitLab CI, Jenkins, Azure Pipelines). "
-            "Each result includes an evidence passage to quote. Empty results mean nothing relevant exists."
+            "Each result includes an evidence passage to quote. It returns the closest postings, which are not "
+            "always relevant: check the evidence before presenting one."
         ),
         args_model=SemanticSearchArgs,
         fn=semantic_search,

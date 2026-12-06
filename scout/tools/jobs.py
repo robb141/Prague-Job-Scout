@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scout.data.repository import Job, JobRepository
 
-from .registry import Tool, ToolError
+from .registry import Tool, ToolError, shorten
 
 SNIPPET_CHARS = 200
 DETAIL_CHARS = 6000  # full pages can be 20k chars; cap what one tool call returns
@@ -95,7 +95,7 @@ class JobList(BaseModel):
 
 
 def summarize(job: Job) -> JobSummary:
-    snippet = job.description[:SNIPPET_CHARS] or None
+    snippet = shorten(job.description, SNIPPET_CHARS) or None
     return JobSummary(
         id=job.id,
         title=job.title,

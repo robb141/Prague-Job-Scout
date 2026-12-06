@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from anthropic.types import Message as AnthropicMessage
+from pydantic import ValidationError
 
 from scout.data.repository import JobRepository
 from scout.llm.anthropic_client import from_response, to_message_param
@@ -11,7 +12,7 @@ from scout.llm.pricing import cost_usd
 from scout.tools import ToolError, build_registry
 from scout.tools.jobs import GetJobDetailArgs, ListNewJobsArgs, SearchJobsArgs
 from scout.tools.cv import MatchWithCvArgs
-from scout.tools.registry import serialize_result
+from scout.tools.registry import shorten, serialize_result
 
 RUN = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
 
@@ -131,13 +132,13 @@ def test_match_with_cv_without_cv_file(repo, tmp_path):
 
 
 def test_args_models_reject_bad_input():
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         SearchJobsArgs.model_validate({"keywords": "devops"})  # not a list
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         SearchJobsArgs.model_validate({"limit": 500})
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         GetJobDetailArgs.model_validate({"job_id": "x", "extra": 1})
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         MatchWithCvArgs.model_validate({})
 
 
@@ -198,3 +199,8 @@ def test_to_message_param_shapes():
 def test_cost_usd():
     assert cost_usd("claude-haiku-5-5", Usage(input_tokens=1_000_000, output_tokens=1_000_000)) == pytest.approx(0.60)
     assert cost_usd("unknown-model", Usage(input_tokens=1)) is None
+
+
+def test_shorten_never_cuts_a_word():
+    assert shorten("used by 14 product teams", 14) == "used by 14 …"
+    assert shorten("short", 14) == "short"

@@ -12,7 +12,7 @@ import anthropic
 from scout.agent import AgentResult, run_agent
 from scout.data.details import DetailCache
 from scout.data.repository import JobRepository
-from scout.llm.anthropic_client import AnthropicClient
+from scout.llm.anthropic_client import AnthropicClient, is_auth_error
 from scout.llm.pricing import cost_usd
 from scout.prompts import SYSTEM_PROMPT
 from scout.rag import open_retriever
@@ -61,7 +61,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except NotImplementedError as exc:
         print(f"{exc} (see docs/PHASE1_EXERCISE.md).", file=sys.stderr)
         return 3
-    except anthropic.AuthenticationError:
+    except (anthropic.AuthenticationError, TypeError) as exc:
+        if not is_auth_error(exc):
+            raise
         print("Not authenticated: run `ant auth login` or set ANTHROPIC_API_KEY.", file=sys.stderr)
         return 4
     except anthropic.APIError as exc:
