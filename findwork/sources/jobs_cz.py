@@ -45,7 +45,8 @@ class JobsCzSource(JobSource):
             return None
 
         title = self._text(link) or self._attr(card, "data-test-ad-title")
-        url = self._attr(link, "href")
+        # Drop per-search tracking (?searchId=…&rps=…): it changes every run and identifies nothing.
+        url = self._attr(link, "href").split("?", 1)[0]
         source_id = self._attr(link, "data-jobad-id") or self._job_id_from_url(url)
 
         location = self._text(card.select_one('[data-test="serp-locality"]'))

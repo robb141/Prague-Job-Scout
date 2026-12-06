@@ -1,6 +1,7 @@
 from bs4 import BeautifulSoup
 
 from findwork.config import AppConfig
+from findwork.sources.jobs_cz import JobsCzSource
 from findwork.sources.linkedin import LinkedInSource
 from findwork.sources.prace_cz import PraceCzSource
 
@@ -89,3 +90,27 @@ def test_prace_cz_card_parses():
 def test_prace_cz_drops_unrelated_ads():
     html = PRACE_CZ_CARD.replace("DevOps Engineer (Mid-Senior)", "Řidič skupiny B")
     assert parse_prace(html, make_config()) is None
+
+
+JOBS_CZ_CARD = """
+<article class="SearchResultCard">
+  <a class="SearchResultCard__titleLink" data-jobad-id="{ad_id}"
+     href="https://www.jobs.cz/rpd/1616961138/?searchId={search_id}&rps=233">DevOps Engineer</a>
+  <span data-test="serp-company">Acme s.r.o.</span>
+  <span data-test="serp-locality">Praha 8 - Karlín</span>
+</article>
+"""
+
+
+def parse_jobs_cz(ad_id: str, search_id: str):
+    card = BeautifulSoup(JOBS_CZ_CARD.format(ad_id=ad_id, search_id=search_id), "html.parser").article
+    return JobsCzSource()._parse_card(card, "DevOps engineer", make_config())
+
+
+def test_jobs_cz_url_has_no_tracking_parameters():
+    first, second = parse_jobs_cz("1616961138", "aaa"), parse_jobs_cz("1616961138", "bbb")
+    assert first.url == second.url == "https://www.jobs.cz/rpd/1616961138/"
+
+
+def test_jobs_cz_id_still_comes_from_the_url_without_the_ad_id_attribute():
+    assert parse_jobs_cz("", "aaa").stable_id == "jobs.cz:1616961138"
