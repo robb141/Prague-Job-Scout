@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+lint = ["ruff>=0.17,<0.18"]  # pinned: a new minor version can add rules and break CI
 # The AI assistant (scout/). Kept optional so the collector stays lightweight.
 ai = [
     "anthropic>=2.17,<3",
@@ -30,3 +31,11 @@ include = ["findwork*", "scout*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # evals/ is not an installed package
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]  # real mistakes, not style
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"findwork/*" = ["B905", "F401"]  # existing scraper code, left as it is
