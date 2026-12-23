@@ -207,3 +207,67 @@ I measured the variation first: three runs passed 18, 19 and 18 of 21 cases. The
 
 **5. How do you protect secrets when CI runs code from pull requests?**
 Unit tests need no keys at all, because the model and the embeddings are faked. The evals job uses the `pull_request` event, where GitHub gives fork PRs no secrets, and it skips forks explicitly. I avoid `pull_request_target`, which would run a stranger's code with my keys. The workflow's GitHub token is read-only, the API keys should come from a separate project with a spend limit, and the eval data is synthetic, so logs and artifacts contain nothing private.
+
+---
+
+## Phase 4: Docker, observability and secrets
+
+### What was built
+- **Traces and structured logs** (`scout/observability.py`, standard library only). One trace per question. Each model call, tool call, embedding request and vector search is a span with its duration; model calls also record tokens, cost, finish reason and the provider's request id. `SCOUT_LOG_FORMAT=json` writes one JSON object per line, and `python -m scout.ask --trace` prints a waterfall.
+- **Docker:** a two-stage image that runs as a non-root user (uid 10001), plus a `scout` service in compose next to pgvector. Data is a volume, secrets come from the environment at run time, and the container has a read-only root filesystem with all Linux capabilities dropped.
+- **CI** builds the image on every PR and checks that the installed package can import everything it needs.
+- **Secrets:** an audit of every place that reads the environment, a password-masked database URL in output, a test that logs never contain the CV or keys, and [docs/SECRETS.md](SECRETS.md) for keyless CI and Azure.
+
+### What it showed
+- **A packaging bug.** The first run of the index in a clean container crashed: `numpy` was missing from the dependencies. pgvector's Python package needs it but doesn't declare it, and my virtualenv happened to have it. Only a clean install shows this, which is why CI now builds the image.
+- **Where the time goes.** A typical question took 6.4 s. The two model calls took 5.8 s of it (90%), the embedding API call 0.6 s, and the vector search 18 ms. Speeding up the database would gain nothing; fewer or shorter model calls would.
+
+```
+      0 ms    6435 ms  invoke_agent scout  (9915 in / 1313 out, $0.0016)
+      1 ms    1506 ms    chat claude-haiku-5-5  (2809 in / 258 out, $0.0004)
+   1507 ms     605 ms    execute_tool semantic_search
+   1507 ms     586 ms      embeddings text-embedding-3-large  (10 tokens, $0.0000)
+   2094 ms      18 ms      vector_search
+   2113 ms       1 ms    execute_tool search_jobs
+   2114 ms    4321 ms    chat claude-haiku-5-5  (7106 in / 1055 out, $0.0012)
+```
+
+### Key concepts
+- **Traces, spans, attributes.** A trace is one unit of work (a question), and spans are its timed steps, nested by parent id. Logs say what happened; a trace also says what caused what and how long each part took.
+- **Semantic conventions.** Using OpenTelemetry's `gen_ai.*` names (`gen_ai.usage.input_tokens`, `gen_ai.operation.name`) means any backend that understands them can chart tokens and latency without mapping. A detail worth knowing: in OpenTelemetry, `gen_ai.usage.input_tokens` *includes* cached tokens, while the Anthropic API's `usage.input_tokens` excludes them.
+- **Metadata, not content.** By default, spans record sizes and counts, never prompts, tool results or the CV. Content logging is a separate switch, and even then tool results stay out.
+- **Configuration in the environment** (twelve-factor). The same image runs locally, in CI and in the cloud; only the environment differs. That also lets secrets move from `.env` to Key Vault without a code change.
+- **The build context is an attack surface.** Whatever `docker build` receives can end up in a layer. `.dockerignore` is what keeps `.env` and the CV out, not care.
+
+### Trade-offs made
+| Decision | Chosen | Rejected and why |
+|---|---|---|
+| Tracing | Own spans with OpenTelemetry names, about 200 lines, no dependencies | The OpenTelemetry SDK: right for a service with a backend, but several packages and an exporter for a CLI that has neither. The Anthropic SDK can emit its own spans; with a backend I'd turn those on and nest them under mine |
+| Hosted LLM tracing (LangSmith, Langfuse) | Not used | Useful dashboards, but they send prompts and the CV to a third party by default |
+| Log destination | stderr, JSON on request | A file inside the container: lost with the container. stdout: reserved for the answer, so `scout.ask "…" > answer.md` still works |
+| Base image | `python:3.12-slim`, two stages | Alpine: smaller, but musl differs from the glibc that most wheels and tools are tested on. Distroless: smaller still, but no shell for debugging |
+| Image size | 377 MB, mostly numpy and psycopg | Dropping numpy would need a hand-written vector encoder for pgvector; not worth it |
+| Claude credentials in the container | API key from `.env` | Mounting the host's `ant auth login` profile: a sign-in should stay on the machine it was made on |
+
+### Interview questions
+
+**1. How do you observe an LLM agent in production?**
+One trace per request, with a span for each model call and each tool call. On model spans I record the model, input, output and cache tokens, the cost, the finish reason and the provider's request id. On tool spans I record the tool name, duration, result size and whether it failed. That answers the usual questions: why was this slow, why was it expensive, which tool failed, and which request to quote to the provider's support. I use OpenTelemetry's GenAI attribute names, so moving to a real collector later is an exporter change. I don't log prompts or results by default, because they contain user data.
+
+**2. A question takes six seconds. How do you make it faster?**
+Measure first: the trace showed 90% of the time in two model calls and 18 ms in the database, so database tuning was off the table. Options, in order of effort:
+- **Stream the answer:** the user sees text after the first tokens instead of after the whole answer.
+- **Fewer round trips:** a prompt that lets the model call several tools in one turn, since each extra turn costs a full model call.
+- **Lower effort for simple questions.**
+- **Prompt caching** for the repeated prefix: system prompt, tool schemas and earlier tool results.
+
+The evals then tell me whether a speed-up cost quality.
+
+**3. How do you keep secrets and personal data out of logs?**
+By design, not by scrubbing. Spans hold metadata only, so prompts, tool results and the CV never reach the logger. Logging content is an explicit switch, and even then tool results stay out. The database URL is printed with its password masked. Third-party HTTP loggers are turned down, because some log full URLs. And a test runs the CV tool with logging at DEBUG level and fails if the CV text or an API key appears anywhere in the output, so a future change can't quietly break this.
+
+**4. Walk me through the security choices in your Dockerfile.**
+A two-stage build, so compilers and pip caches stay out of the final image. A fixed unprivileged user, so a compromised process can't change the installed code. No secrets at build time: keys arrive as environment variables when the container starts, and `.dockerignore` keeps `.env` and the data folder out of the build context. Compose adds a read-only root filesystem, drops all Linux capabilities and sets `no-new-privileges`. CI builds the image and checks the user id, so these properties are tested, not just written down.
+
+**5. How would you run this in Azure without any secret in code or CI?**
+The API keys go into Key Vault. The container app gets a managed identity with read access to just those secrets, and Container Apps exposes them as the same environment variables, so the code doesn't change. GitHub deploys through OIDC: Azure trusts tokens from this repository's main branch, so GitHub stores no Azure password. For the database I'd use Entra authentication with the managed identity, which removes the last password. On the Anthropic side, Workload Identity Federation lets CI swap GitHub's OIDC token for short-lived API access, so even the CI key disappears. Details in docs/SECRETS.md.

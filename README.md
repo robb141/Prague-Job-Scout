@@ -26,7 +26,9 @@ What it demonstrates:
 - **Evals that gate pull requests** ([evals/](evals/)): retrieval metrics, deterministic checks and an LLM judge that is itself tested against hand-labelled answers. They found and fixed a retrieval problem that manual testing had missed.
 - **Duplicate grouping:** the same posting on several boards is shown once, with all its URLs.
 - **A swappable LLM provider** behind a one-method protocol ([scout/llm/base.py](scout/llm/base.py)). Claude via the Anthropic SDK today.
-- **Cost visibility:** every answer reports its LLM calls, tokens and USD cost. Haiku is the default (typically $0.002 to $0.005 per question); embedding everything costs about $0.014.
+- **Observability:** every answer reports its LLM calls, tokens, cost and time. `--trace` shows where the time went, and `SCOUT_LOG_FORMAT=json` emits structured spans with OpenTelemetry GenAI attribute names. Prompts, tool results and the CV are never logged.
+- **Docker:** a non-root, read-only container next to pgvector in compose; secrets only from the environment ([docs/SECRETS.md](docs/SECRETS.md)).
+- **Cost visibility:** every answer reports its USD cost. Haiku is the default (typically $0.002 to $0.005 per question); embedding everything costs about $0.014.
 - **Offline tests:** a scripted fake LLM, a hashing embedder and an in-memory vector store test everything without API keys. CI also runs a real pgvector integration test.
 
 ```
@@ -44,7 +46,7 @@ What it demonstrates:
 
 Coverage today: 57 of 390 jobs have a full description (StartupJobs, Cocuma, prace.cz). jobs.cz blocks automated access to detail pages and LinkedIn's robots.txt disallows them, so those jobs are searchable by title and snippet only, and answers say so.
 
-Roadmap: Docker, observability and cost tracing (Phase 4). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
+Roadmap: an MCP server (Phase 5). Design and progress: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LEARNINGS.md](docs/LEARNINGS.md).
 
 ### Run the assistant
 
@@ -53,6 +55,15 @@ Roadmap: Docker, observability and cost tracing (Phase 4). Design and progress: 
 .venv/bin/python -m findwork collect        # creates data/jobs.json
 ant auth login                              # or: export ANTHROPIC_API_KEY=...
 .venv/bin/python -m scout.ask -v "..."      # -v prints each tool call
+.venv/bin/python -m scout.ask --trace "..." # where the time and money went
+```
+
+With Docker instead (put `ANTHROPIC_API_KEY` in `.env`; the container can't use `ant auth login`):
+
+```bash
+docker compose up -d                                    # pgvector
+docker compose run --rm --entrypoint python scout -m scout.index --skip-fetch
+docker compose run --rm scout "Which jobs ask for Terraform?"
 ```
 
 Semantic search (optional; without it the assistant uses keyword search):
@@ -64,7 +75,7 @@ set -a; source .env; set +a
 .venv/bin/python -m scout.index             # fetch pages, embed, sync the index (rerun after each collect)
 ```
 
-Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`, `SCOUT_DATABASE_URL`, `SCOUT_EMBEDDING_MODEL`, `SCOUT_MIN_SCORE` (default 0.25). For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
+Optional settings come from environment variables: `SCOUT_MODEL` (default `claude-haiku-5-5`), `SCOUT_EFFORT`, `SCOUT_MAX_ITERATIONS`, `SCOUT_MAX_TOKENS`, `SCOUT_JOBS_PATH`, `SCOUT_CV_PATH`, `SCOUT_DATABASE_URL`, `SCOUT_EMBEDDING_MODEL`, `SCOUT_MIN_SCORE` (default 0.25), `SCOUT_LOG_FORMAT` (`text` or `json`), `SCOUT_LOG_LEVEL` (`INFO` shows every span), `SCOUT_LOG_CONTENT` (`true` also logs tool arguments). For CV matching, put your CV in `data/cv.md` (gitignored; never committed or logged).
 
 Example run (Haiku 5.5 with semantic search, 2026-12-06): *"Which jobs ask for CI/CD experience and offer hybrid work?"*
 
@@ -107,7 +118,7 @@ They use an invented corpus and CV, never `data/`. Results of 2026-12-06 (prompt
 
 When evals were introduced, retrieval hit rate was 0.68 and the previous prompt passed 69% of the questions. What changed and why: [docs/LEARNINGS.md](docs/LEARNINGS.md), Phase 3.
 
-In CI, lint and offline tests run on every PR. [Evals](.github/workflows/evals.yml) run on PRs that touch `scout/`, `evals/` or the dependencies. They need the repository secrets `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
+In CI, lint, offline tests and a Docker build run on every PR. [Evals](.github/workflows/evals.yml) run on PRs that touch `scout/`, `evals/` or the dependencies. They need the repository secrets `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
 
 ## Setup
 
