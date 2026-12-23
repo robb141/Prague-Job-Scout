@@ -1,0 +1,48 @@
+# The scout assistant and its vector database.
+#
+#   cp .env.example .env                       # then set a password and the API keys
+#   docker compose up -d                       # starts only the database
+#   docker compose run --rm scout "Which jobs ask for Terraform?"
+#   docker compose run --rm --entrypoint python scout -m scout.index --skip-fetch
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: scout
+      POSTGRES_DB: scout
+      # Required: compose refuses to start without it (read from .env, never committed).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      # Localhost only, and 5433 so it doesn't clash with a local Postgres on 5432.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scout -d scout"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  scout:
+    build: .
+    profiles: ["cli"]  # not started by `docker compose up`; run on demand
+    depends_on:
+      db:
+        condition: service_healthy
+    # API keys come from .env at run time; nothing secret is in the image.
+    env_file: .env
+    environment:
+      # Inside the compose network the database is `db:5432`, not localhost:5433.
+      SCOUT_DATABASE_URL: postgresql://scout:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/scout
+    volumes:
+      - ./data:/app/data
+    # A container has no `ant auth login` profile: set ANTHROPIC_API_KEY in .env.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+volumes:
+  pgdata:

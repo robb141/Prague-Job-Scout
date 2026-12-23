@@ -4,3 +4,13 @@ __pycache__/
 .DS_Store
 data/state.json
 output/
+data/jobs.json
+# Fetched job pages (derived data, rebuilt by `python -m scout.index`).
+data/details/
+# Personal data: never commit the CV.
+data/cv.md
+.env
+*.egg-info/
+
+# Eval reports (python -m evals.run --report evals/reports/...)
+evals/reports/

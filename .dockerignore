@@ -1,0 +1,20 @@
+# Keep secrets, personal data and local clutter out of the build context.
+# Everything not listed here is sent to the Docker daemon on every build.
+.env
+.env.*
+data/
+output/
+.venv/
+venv/
+.git/
+.github/
+.idea/
+.vscode/
+**/__pycache__/
+**/*.pyc
+*.egg-info/
+evals/reports/
+.pytest_cache/
+.ruff_cache/
+docs/
+tests/

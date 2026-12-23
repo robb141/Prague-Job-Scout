@@ -5,8 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  pytest:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -15,8 +18,57 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install ruff
+        run: pip install "ruff>=0.17,<0.18"
+
+      - name: Lint
+        run: ruff check --output-format github .
+
+  # The image must keep building, and the installed package must be complete:
+  # a missing dependency only shows up in a clean install like this one.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --tag scout:ci .
+
+      - name: Smoke test
+        run: |
+          docker run --rm scout:ci --help
+          docker run --rm --entrypoint python scout:ci -c "import numpy, psycopg, pgvector, anthropic, openai, scout.rag.store"
+          test "$(docker run --rm --entrypoint id scout:ci -u)" = "10001"
+
+  # No API keys here: the LLM and the embeddings are replaced by fakes.
+  pytest:
+    runs-on: ubuntu-latest
+    services:
+      # Throwaway vector DB for the pgvector integration test. It lives only for
+      # this job and isn't reachable from outside the runner, so a fixed
+      # password here is not a secret.
+      pgvector:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: scout
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: scout
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scout -d scout"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      SCOUT_TEST_DATABASE_URL: postgresql://scout:ci-only@localhost:5432/scout
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+        run: pip install -e ".[ai,test]"
 
       - name: Run tests
         run: python -m pytest -q

@@ -14,33 +14,44 @@ from findwork.sources.base import JobSource
 
 
 class JenPraceSource(JobSource):
+    """Browses the Prague IT category and filters cards by the configured roles.
+
+    The site no longer supports free-text search in the URL: ``?search=``
+    is ignored and returns the same generic Prague listing for every query
+    (drivers, nurses...), so every card failed the role filter. The
+    category page lists only IT jobs, and about four pages cover it all.
+    """
+
     name = "jenprace"
     base_url = "https://www.jenprace.cz"
+    listing_path = "/nabidky/praha/informatika"
+    max_pages = 10  # safety cap; the site redirects past the last page
 
     def fetch(self, config: AppConfig) -> list[JobPosting]:
         jobs: dict[str, JobPosting] = {}
-        for role in config.roles:
-            for page in range(1, config.max_pages_per_query + 1):
-                params = {"search": role}
-                if page > 1:
-                    params["page"] = str(page)
-                url = f"{self.base_url}/nabidky/praha?{urlencode(params)}"
-                response = self._get(url)
-                soup = BeautifulSoup(response.text, "html.parser")
-                cards = soup.select("article[data-cy^='offer-slug-']")
-                if not cards:
-                    break
+        seen_cards: set[str] = set()
+        for page in range(1, self.max_pages + 1):
+            url = f"{self.base_url}{self.listing_path}"
+            if page > 1:
+                url = f"{url}?{urlencode({'page': page})}"
+            response = self._get(url)
+            soup = BeautifulSoup(response.text, "html.parser")
+            cards = soup.select("article[data-cy^='offer-slug-']")
+            new_cards = [card for card in cards if str(card.get("data-cy")) not in seen_cards]
+            if not new_cards:
+                break  # past the last page (the site redirects to it) or empty
 
-                for card in cards:
-                    job = self._parse_card(card, role, config)
-                    if job:
-                        jobs.setdefault(job.stable_id, job)
+            for card in new_cards:
+                seen_cards.add(str(card.get("data-cy")))
+                job = self._parse_card(card, config)
+                if job:
+                    jobs.setdefault(job.stable_id, job)
 
-                time.sleep(config.request_delay_seconds)
+            time.sleep(config.request_delay_seconds)
 
         return list(jobs.values())
 
-    def _parse_card(self, card: Tag, role: str, config: AppConfig) -> JobPosting | None:
+    def _parse_card(self, card: Tag, config: AppConfig) -> JobPosting | None:
         link = card.select_one('[data-cy="offer-link-label"]')
         if not link:
             return None
@@ -54,7 +65,8 @@ class JenPraceSource(JobSource):
         location = self._dedupe_repeated(self._text(card.select_one('[data-cy="offer-locality"]')))
         card_text = self._text(card)
         combined = f"{title} {company} {location} {card_text}"
-        if not match_role(combined, config.roles):
+        role = match_role(combined, config.roles)
+        if not role:
             return None
 
         match = district_match(f"{location} {card_text}", config.include_unspecified_prague)

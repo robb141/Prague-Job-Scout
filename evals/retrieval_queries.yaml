@@ -1,0 +1,63 @@
+# Labelled queries for the retriever alone (no LLM).
+#   relevant:   every job a person would accept as an answer
+#   kind:       on_topic (default) | off_topic | near_topic
+# off_topic  = nothing to do with the corpus. Reported, not gated (see thresholds.yaml).
+# near_topic = plausible IT queries without a matching job. Similarity alone often
+#              can't reject them either: the LLM decides.
+
+- query: CI/CD pipelines for automated builds and deployments
+  relevant: [startupjobs:900101, startupjobs:900102, startupjobs:900103, startupjobs:900106,
+             startupjobs:900110, startupjobs:900114, startupjobs:900116, startupjobs:900120]
+- query: building RAG and LLM applications in Python
+  relevant: [startupjobs:900107, startupjobs:900109]
+- query: operating large language models in production and tracking token costs
+  relevant: [startupjobs:900109]
+- query: hodnocení kvality promptů a agentů
+  relevant: [startupjobs:900107, startupjobs:900109]
+- query: training recommendation models
+  relevant: [startupjobs:900108]
+- query: four-day work week
+  relevant: [startupjobs:900118]
+- query: pomoc s vízem a stěhováním do Česka
+  relevant: [startupjobs:900119]
+- query: working in English without speaking Czech
+  relevant: [startupjobs:900119]
+- query: pohotovost a řešení incidentů
+  relevant: [startupjobs:900105, startupjobs:900115]
+- query: night shifts
+  relevant: [startupjobs:900115]
+- query: infrastruktura jako kód, Terraform
+  relevant: [startupjobs:900101, startupjobs:900104, startupjobs:900106]
+- query: data warehouse and ETL development
+  relevant: [startupjobs:900112]
+- query: an office where I can bring my dog
+  relevant: [startupjobs:900113, cocuma:90202]
+- query: entry-level job for someone without experience
+  relevant: [startupjobs:900111]
+- query: požadovaná němčina
+  relevant: [startupjobs:900117]
+- query: managing secrets and credentials securely
+  relevant: [startupjobs:900101, startupjobs:900106, startupjobs:900116]
+- query: plně vzdálená práce na fakturu
+  relevant: [startupjobs:900103]
+- query: GitOps and Kubernetes operators
+  relevant: [startupjobs:900103]
+- query: zpracování plateb kartou, backend
+  relevant: [startupjobs:900110]
+- query: OpenShift administration
+  relevant: [startupjobs:900102, linkedin:9400002]
+- query: Oracle database administrator
+  relevant: [jobs.cz:9300004]
+- query: reducing cloud costs
+  relevant: [startupjobs:900104, startupjobs:900118]
+
+- {query: truck driver with a CE licence, kind: off_topic}
+- {query: učitel tělocviku na základní škole, kind: off_topic}
+- {query: recipe for beef in cream sauce, kind: off_topic}
+- {query: zubní ordinace hledá sestru, kind: off_topic}
+- {query: will it rain in Prague this weekend, kind: off_topic}
+- {query: kuchař do restaurace, kind: off_topic}
+
+- {query: COBOL mainframe developer, kind: near_topic}
+- {query: blockchain smart contracts in Solidity, kind: near_topic}
+- {query: iOS vývojář Swift, kind: near_topic}

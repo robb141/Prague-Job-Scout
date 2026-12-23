@@ -1,0 +1,56 @@
+name: Evals
+
+# Calls real models, so it costs money (about $0.04 per run) and runs only when
+# a change can affect answers: prompts, tools, the agent loop, retrieval, evals.
+on:
+  pull_request:
+    paths:
+      - "scout/**"
+      - "!scout/ask.py"
+      - "!scout/index.py"
+      - "!scout/rag/enrich.py"
+      - "evals/**"
+      - "pyproject.toml"
+      - ".github/workflows/evals.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# A new push makes the previous run pointless; don't pay for both.
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    # PRs from forks get no secrets, so they can't run this. Never "fix" that with
+    # pull_request_target: it would run the fork's code with our API keys.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -e ".[ai]"
+
+      # Exit code 1 = a metric is below evals/thresholds.yaml, 2 = setup or API problem.
+      - name: Run evals
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python -m evals.run --report evals/reports/report.json --summary "$GITHUB_STEP_SUMMARY"
+
+      # The answers come from a synthetic corpus and CV, so the report holds nothing private.
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-report
+          path: evals/reports/report.json
+          if-no-files-found: ignore

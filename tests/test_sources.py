@@ -1,3 +1,4 @@
+import json
 from bs4 import BeautifulSoup
 
 from findwork.config import AppConfig
@@ -117,3 +118,73 @@ def test_company_pages_nearby_text_stops_before_whole_page():
     nearby = CompanyPagesSource()._nearby_text(link)
     assert "x" * 50 not in nearby
     assert "DevOps" in nearby
+
+
+def nfj_page(raw_search: str, postings: list[dict], escaped: bool = False) -> str:
+    state = {
+        "a1": {"rawSearch": raw_search, "totalCount": len(postings), "postings": postings},
+        "b2": {"rawSearch": "city=remote", "totalCount": 1, "postings": [nfj_posting(url="padding")]},
+    }
+    text = json.dumps(state)
+    if escaped:
+        text = text.replace('"', "&q;")
+    return f'<html><script id="serverApp-state" type="application/json">{text}</script></html>'
+
+
+def test_nofluffjobs_reads_only_the_matching_state_entry():
+    source = NoFluffJobsSource()
+    page = nfj_page("city=praha", [nfj_posting(url="prague-job")])
+    assert [p["url"] for p in source._postings_from_state(page, "city=praha")] == ["prague-job"]
+    assert source._postings_from_state(page, "city=brno") == []
+
+
+def test_nofluffjobs_handles_escaped_state_and_missing_state():
+    source = NoFluffJobsSource()
+    page = nfj_page("city=praha", [nfj_posting(url="prague-job")], escaped=True)
+    assert [p["url"] for p in source._postings_from_state(page, "city=praha")] == ["prague-job"]
+    assert source._postings_from_state("<html></html>", "city=praha") == []
+
+
+def test_nofluffjobs_listing_paths():
+    source = NoFluffJobsSource()
+    assert source._listing_path("city=praha") == "https://nofluffjobs.com/cz/praha"
+    assert source._listing_path("city=remote category=devops") == "https://nofluffjobs.com/cz/remote/devops"
+
+
+def jenprace_card(slug: str, title: str) -> str:
+    return (
+        f'<article data-cy="offer-slug-{slug}" id="{slug}">'
+        f'<a data-cy="offer-link-label" href="/nabidka/{slug}/">{title}</a>'
+        '<span data-cy="offer-ownership-company">Acme</span>'
+        '<span data-cy="offer-locality">Praha 8</span></article>'
+    )
+
+
+def test_jenprace_browses_category_pages_until_they_repeat(monkeypatch):
+    pages = {
+        "https://www.jenprace.cz/nabidky/praha/informatika": jenprace_card("a", "DevOps Engineer")
+        + jenprace_card("b", "Řidič"),
+        "https://www.jenprace.cz/nabidky/praha/informatika?page=2": jenprace_card("c", "Senior Data Engineer"),
+        # The site redirects past the last page, so page 3 repeats page 2.
+        "https://www.jenprace.cz/nabidky/praha/informatika?page=3": jenprace_card("c", "Senior Data Engineer"),
+    }
+    requested = []
+
+    class FakeResponse:
+        def __init__(self, text):
+            self.text = text
+
+    source = JenPraceSource()
+
+    def fake_get(url, *args, **kwargs):
+        requested.append(url)
+        return FakeResponse(pages[url])
+
+    monkeypatch.setattr(source, "_get", fake_get)
+    jobs = source.fetch(make_config())
+
+    assert sorted((job.title, job.matched_query) for job in jobs) == [
+        ("DevOps Engineer", "DevOps engineer"),
+        ("Senior Data Engineer", "Data engineer"),
+    ]
+    assert len(requested) == 3
