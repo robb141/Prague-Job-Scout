@@ -24,6 +24,7 @@ ai = [
     "openai>=2,<3",
     "psycopg[binary]>=3.2,<4",
     "pgvector>=0.4,<1",
+    "numpy>=1.26,<3",  # pgvector's Python package needs it for vectors but doesn't declare it
 ]
 
 [tool.setuptools.packages.find]

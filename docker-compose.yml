@@ -1,8 +1,9 @@
-# Local vector database for the scout assistant (Phase 2).
-# The app container joins in Phase 4.
+# The scout assistant and its vector database.
 #
-#   cp .env.example .env   # then set a password
-#   docker compose up -d
+#   cp .env.example .env                       # then set a password and the API keys
+#   docker compose up -d                       # starts only the database
+#   docker compose run --rm scout "Which jobs ask for Terraform?"
+#   docker compose run --rm --entrypoint python scout -m scout.index --skip-fetch
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -21,6 +22,27 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  scout:
+    build: .
+    profiles: ["cli"]  # not started by `docker compose up`; run on demand
+    depends_on:
+      db:
+        condition: service_healthy
+    # API keys come from .env at run time; nothing secret is in the image.
+    env_file: .env
+    environment:
+      # Inside the compose network the database is `db:5432`, not localhost:5433.
+      SCOUT_DATABASE_URL: postgresql://scout:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/scout
+    volumes:
+      - ./data:/app/data
+    # A container has no `ant auth login` profile: set ANTHROPIC_API_KEY in .env.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
 
 volumes:
   pgdata:

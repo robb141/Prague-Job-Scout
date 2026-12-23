@@ -24,6 +24,22 @@ jobs:
       - name: Lint
         run: ruff check --output-format github .
 
+  # The image must keep building, and the installed package must be complete:
+  # a missing dependency only shows up in a clean install like this one.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --tag scout:ci .
+
+      - name: Smoke test
+        run: |
+          docker run --rm scout:ci --help
+          docker run --rm --entrypoint python scout:ci -c "import numpy, psycopg, pgvector, anthropic, openai, scout.rag.store"
+          test "$(docker run --rm --entrypoint id scout:ci -u)" = "10001"
+
   # No API keys here: the LLM and the embeddings are replaced by fakes.
   pytest:
     runs-on: ubuntu-latest
