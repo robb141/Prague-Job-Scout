@@ -14,6 +14,7 @@ from scout.data.details import DetailCache
 from scout.data.repository import JobRepository
 from scout.llm.anthropic_client import AnthropicClient, is_auth_error
 from scout.llm.pricing import cost_usd
+from scout.observability import configure_logging, start_trace, waterfall
 from scout.prompts import SYSTEM_PROMPT
 from scout.rag import open_retriever
 from scout.settings import Settings
@@ -26,7 +27,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--model", help="Override SCOUT_MODEL.")
     parser.add_argument("--max-iterations", type=int, help="Override SCOUT_MAX_ITERATIONS.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print each tool call.")
+    parser.add_argument("--trace", action="store_true", help="Print where the time and money went.")
     args = parser.parse_args(argv)
+    configure_logging()
 
     settings = Settings.from_env()
     if args.model:
@@ -51,13 +54,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     llm = AnthropicClient(settings.model, max_tokens=settings.max_tokens, effort=settings.effort)
     try:
-        result = run_agent(
-            args.question,
-            llm=llm,
-            registry=build_registry(repo, settings.cv_path, retriever),
-            system=SYSTEM_PROMPT,
-            max_iterations=settings.max_iterations,
-        )
+        with start_trace() as trace:
+            result = run_agent(
+                args.question,
+                llm=llm,
+                registry=build_registry(repo, settings.cv_path, retriever),
+                system=SYSTEM_PROMPT,
+                max_iterations=settings.max_iterations,
+            )
     except NotImplementedError as exc:
         print(f"{exc} (see docs/PHASE1_EXERCISE.md).", file=sys.stderr)
         return 3
@@ -72,11 +76,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(result.answer)
     embedding_cost = getattr(retriever.embedder, "cost_usd", lambda: None)() if retriever else None
-    _print_summary(result, settings.model, verbose=args.verbose, extra_cost=embedding_cost or 0.0)
+    seconds = next((s.duration_ms for s in trace.spans if s.parent_id is None), 0.0) / 1000
+    _print_summary(result, settings.model, verbose=args.verbose, extra_cost=embedding_cost or 0.0, seconds=seconds)
+    if args.trace:
+        print("\n" + waterfall(trace), file=sys.stderr)
     return 0 if result.status == "completed" else 1
 
 
-def _print_summary(result: AgentResult, model: str, verbose: bool, extra_cost: float = 0.0) -> None:
+def _print_summary(
+    result: AgentResult, model: str, verbose: bool, extra_cost: float = 0.0, seconds: float | None = None
+) -> None:
     if verbose:
         for call in result.tool_calls:
             print(f"  tool: {call.name}({call.arguments})", file=sys.stderr)
@@ -86,7 +95,8 @@ def _print_summary(result: AgentResult, model: str, verbose: bool, extra_cost: f
     cost_text = f"${cost:.4f}" if cost is not None else "unknown cost"
     print(
         f"\n[{result.status}] {result.iterations} LLM calls, {len(result.tool_calls)} tool calls, "
-        f"{result.usage.input_tokens} in / {result.usage.output_tokens} out tokens, {cost_text}",
+        f"{result.usage.input_tokens} in / {result.usage.output_tokens} out tokens, {cost_text}"
+        + (f", {seconds:.1f} s" if seconds is not None else ""),
         file=sys.stderr,
     )
 

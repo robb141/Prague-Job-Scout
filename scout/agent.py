@@ -20,7 +20,19 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from scout.llm.base import LLMClient, Message, ToolCall, ToolResult, ToolResultsMessage, Usage, UserMessage
+from scout.llm.base import (
+    AssistantTurn,
+    LLMClient,
+    Message,
+    ToolCall,
+    ToolResult,
+    ToolResultsMessage,
+    ToolSpec,
+    Usage,
+    UserMessage,
+)
+from scout.llm.pricing import cost_usd
+from scout.observability import log_content, span
 from scout.tools.registry import ToolError, ToolRegistry, serialize_result
 
 logger = logging.getLogger(__name__)
@@ -39,6 +51,51 @@ class AgentResult:
 
 
 def execute_tool_call(registry: ToolRegistry, call: ToolCall) -> ToolResult:
+    """Run one tool call inside a span: duration, outcome and result size, never the result itself."""
+    with span(
+        f"execute_tool {call.name}",
+        **{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": call.name, "gen_ai.tool.call.id": call.id},
+    ) as current:
+        if log_content():
+            current.set(**{"gen_ai.tool.call.arguments": call.arguments})
+        result = _execute_tool_call(registry, call)
+        current.set(**{"scout.tool.is_error": result.is_error, "scout.tool.result_chars": len(result.content)})
+        if result.is_error:
+            current.status = "error"
+        return result
+
+
+def _usage_attributes(model: str, usage: Usage) -> dict[str, object]:
+    """OpenTelemetry GenAI names. Note: gen_ai.usage.input_tokens INCLUDES cache reads and writes."""
+    return {
+        "gen_ai.usage.input_tokens": usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
+        "gen_ai.usage.output_tokens": usage.output_tokens,
+        "gen_ai.usage.cache_read.input_tokens": usage.cache_read_input_tokens,
+        "gen_ai.usage.cache_write.input_tokens": usage.cache_creation_input_tokens,
+        "scout.cost_usd": cost_usd(model, usage),
+    }
+
+
+def _complete(llm: LLMClient, system: str, messages: list[Message], tools: list[ToolSpec]) -> AssistantTurn:
+    with span(
+        f"chat {llm.model}",
+        **{"gen_ai.operation.name": "chat", "gen_ai.request.model": llm.model, "scout.messages": len(messages)},
+    ) as current:
+        turn = llm.complete(system=system, messages=messages, tools=tools)
+        current.set(
+            **_usage_attributes(llm.model, turn.usage),
+            **{
+                "gen_ai.response.model": turn.model,
+                "gen_ai.response.finish_reasons": [turn.stop_reason],
+                "scout.tool_calls": len(turn.tool_calls),
+            },
+        )
+        if turn.request_id:
+            current.set(**{"anthropic.request.id": turn.request_id})
+        return turn
+
+
+def _execute_tool_call(registry: ToolRegistry, call: ToolCall) -> ToolResult:
     """Run one tool call requested by the model. Never raises (except BaseException, e.g. Ctrl+C).
 
     Every failure becomes an is_error result the model can read and react to:
@@ -76,6 +133,22 @@ def run_agent(
     max_iterations: int = 8,
 ) -> AgentResult:
     """Answer `question`, letting the model call tools until it gives a final answer."""
+    with span("invoke_agent scout", **{"gen_ai.operation.name": "invoke_agent", "gen_ai.request.model": llm.model}) as root:
+        outcome = _run(question, llm=llm, registry=registry, system=system, max_iterations=max_iterations)
+        root.set(
+            **_usage_attributes(llm.model, outcome.usage),
+            **{
+                "scout.status": outcome.status,
+                "scout.iterations": outcome.iterations,
+                "scout.tool_calls": len(outcome.tool_calls),
+            },
+        )
+        if outcome.status != "completed":
+            root.status = "error"
+        return outcome
+
+
+def _run(question: str, *, llm: LLMClient, registry: ToolRegistry, system: str, max_iterations: int) -> AgentResult:
     messages: list[Message] = [UserMessage(question)]
     tool_calls: list[ToolCall] = []
     usage = Usage()
@@ -85,7 +158,7 @@ def run_agent(
         return AgentResult(answer, status, iterations, tool_calls, usage, messages)
 
     for iteration in range(1, max_iterations + 1):
-        turn = llm.complete(system=system, messages=messages, tools=specs)
+        turn = _complete(llm, system, messages, specs)
         usage = usage + turn.usage
         messages.append(turn)  # the object itself: it carries raw thinking blocks for replay
 

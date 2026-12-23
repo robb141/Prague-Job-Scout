@@ -145,4 +145,5 @@ def from_response(response: AnthropicMessage) -> AssistantTurn:
         ),
         model=response.model,
         raw=response.content,
+        request_id=getattr(response, "_request_id", None),
     )

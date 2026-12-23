@@ -7,7 +7,6 @@ only new or changed chunks are embedded.
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import sys
 from collections.abc import Sequence
@@ -16,6 +15,7 @@ import openai
 
 from scout.data.details import DetailCache
 from scout.data.repository import JobRepository
+from scout.observability import configure_logging, redact_url
 from scout.rag.embeddings import OpenAIEmbedder
 from scout.rag.enrich import enrich
 from scout.rag.indexer import sync_index
@@ -30,7 +30,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--fetch-limit", type=int, help="Fetch at most this many pages (for a quick try).")
     parser.add_argument("--delay", type=float, default=1.0, help="Seconds between page requests (default 1).")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    configure_logging()
 
     settings = Settings.from_env()
     if not settings.jobs_path.exists():
@@ -57,6 +57,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     repo = JobRepository.load(settings.jobs_path, texts)
     jobs = repo.active()
     with_page = sum(job.description_source == "page" for job in jobs)
+    print(f"Database: {redact_url(settings.database_url)}")
     print(f"Indexing {len(jobs)} jobs ({with_page} with a full description, {len(jobs) - with_page} snippet only)...")
 
     embedder = OpenAIEmbedder(settings.embedding_model, settings.embedding_dimensions)

@@ -87,6 +87,7 @@ class AssistantTurn:
     # blocks). The adapter sends it back unchanged on the next request, because
     # some providers require their own blocks to be replayed verbatim.
     raw: Any = field(default=None, repr=False, compare=False)
+    request_id: str | None = None  # the provider's id for this request, for support tickets
 
 
 @dataclass(frozen=True)

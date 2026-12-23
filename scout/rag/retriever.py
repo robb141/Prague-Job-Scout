@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from scout.data.repository import Job, JobRepository
+from scout.observability import span
 
 from .embeddings import Embedder
 from .store import VectorStore
@@ -38,7 +39,9 @@ class Retriever:
     def search(self, query: str, limit: int = 5) -> Retrieval:
         vector = self.embedder.embed([query])[0]
         # Over-fetch chunks: several may belong to the same job, and some may be stale.
-        chunk_hits = self.store.search(vector, limit * OVERFETCH)
+        with span("vector_search", **{"scout.store": type(self.store).__name__}) as current:
+            chunk_hits = self.store.search(vector, limit * OVERFETCH)
+            current.set(**{"scout.chunks_returned": len(chunk_hits)})
         active = {job.id: job for job in self.repo.active()}
 
         best_per_job: dict[str, JobHit] = {}

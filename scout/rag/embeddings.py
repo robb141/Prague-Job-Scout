@@ -12,6 +12,7 @@ import re
 from typing import Any, Protocol
 
 from findwork.location import strip_diacritics
+from scout.observability import span
 
 OPENAI_EMBEDDING_PRICES = {"text-embedding-3-small": 0.02, "text-embedding-3-large": 0.13}  # USD / 1M tokens
 
@@ -55,8 +56,20 @@ class OpenAIEmbedder:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
             batch = texts[start : start + self.batch_size]
-            response = self._client.embeddings.create(model=self.model, input=batch, dimensions=self.dimensions)
-            self.tokens_used += response.usage.total_tokens
+            with span(
+                f"embeddings {self.model}",
+                **{"gen_ai.operation.name": "embeddings", "gen_ai.provider.name": "openai", "scout.inputs": len(batch)},
+            ) as current:
+                response = self._client.embeddings.create(model=self.model, input=batch, dimensions=self.dimensions)
+                tokens = response.usage.total_tokens
+                price = OPENAI_EMBEDDING_PRICES.get(self.model)
+                current.set(
+                    **{
+                        "gen_ai.usage.input_tokens": tokens,
+                        "scout.cost_usd": None if price is None else tokens * price / 1_000_000,
+                    }
+                )
+            self.tokens_used += tokens
             vectors.extend(item.embedding for item in sorted(response.data, key=lambda item: item.index))
         return vectors
 
